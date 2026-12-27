@@ -4,7 +4,15 @@ A desktop operating system built from scratch in Rust, multi-architecture
 from day one, with its own programming language for applications.
 
 Inspired by justOS (which proved a small team + AI can build a real OS),
-but an independent design: our kernel, our language, our rules.
+but an independent design: our kernel, our language, our rules. Some
+parts are derived from justOS code; see `NOTICE.md` for attribution.
+
+## License
+
+GPL-3.0-or-later. ParsaOS is free software: you may use, study, share
+and improve it under the terms in `LICENSE`. Derived parts from
+[justOS](https://github.com/justapps-it/justOS) are credited in
+`NOTICE.md`.
 
 ## Status
 
@@ -12,6 +20,8 @@ but an independent design: our kernel, our language, our rules.
 - [x] Exception vectors + GIC + generic timer (1s ticks, verified in QEMU)
 - [x] MMU / paging / page allocator (identity map + high-VA page, frame allocator self-test, QEMU-verified)
 - [x] Framebuffer (ramfb via fw_cfg, 1280x720, bitmap font, Latin + Persian «پارسا» joined forms, tick counter in status bar; screenshot in `docs/screenshot-m4.png`)
+- [x] Persian/Arabic RTL shaping + bidi ordering vendored from justOS (`kernel/text/rtl.rs`, host tests pass; not yet wired into the framebuffer renderer)
+- [x] Persian ISIRI 9147 keymap data vendored from justOS (`kernel/input/keymap_fa.rs`; waiting for input drivers)
 - [ ] GUI / window system + input
 - [ ] Storage / input drivers
 - [ ] x86_64 port
@@ -22,6 +32,8 @@ but an independent design: our kernel, our language, our rules.
 
 - `kernel/arch/aarch64/` — ARM64 kernel bring-up (working, QEMU-tested)
 - `kernel/arch/x86_64/` — x86_64 port (planned)
+- `kernel/text/` — RTL shaping/bidi (GPL, derived from justOS; `cargo test` there)
+- `kernel/input/` — keyboard layout data (Persian ISIRI 9147)
 - `lang/` — the application programming language we design together
 - `apps/` — native applications
 - `docs/` — architecture and design documents

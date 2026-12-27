@@ -1,0 +1,8 @@
+[package]
+name = "parsaos-text"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "ParsaOS text shaping: Persian/Arabic RTL shaping and bidi ordering (derived from justOS, GPL-3.0-or-later)"
+
+[dependencies]

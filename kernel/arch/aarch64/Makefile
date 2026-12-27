@@ -54,6 +54,12 @@ test-shell: build
 test-gui: build
 	python3 gui_test.py
 
+# Two-boot virtio-blk persistence test: fresh 1 MiB raw disk, boot 1
+# writes /notes/persist.txt + sync (ParsaFS1 snapshot), boot 2 on the
+# same image loads it and cats the file back; asserts serial + magic
+test-blk: build
+	python3 blk_test.py
+
 # Boot with ramfb, screendump after ~3.5s, save docs/screenshot-m4.png
 screenshot: build
 	python3 screenshot.py

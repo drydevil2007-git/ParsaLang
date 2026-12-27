@@ -421,6 +421,40 @@ pub fn init(uart: &mut Uart) -> bool {
 
     let mut st = Box::new(GuiState::new());
     let _ = writeln!(uart, "  ramfs: {} files seeded", st.ramfs.len());
+    // If a ParsaFS snapshot is present on virtio-blk, it replaces the
+    // seeded ramfs so files persist across reboots.
+    if super::blk::ready() {
+        match super::blk::load_ramfs(&mut st.ramfs) {
+            Ok((n, bytes)) => {
+                let _ = writeln!(
+                    uart,
+                    "  pfs: loaded {} files ({} bytes) from ParsaFS on virtio-blk",
+                    n, bytes
+                );
+            }
+            Err("empty") => {
+                let _ = writeln!(
+                    uart,
+                    "  pfs: no ParsaFS snapshot on disk yet, using seeded ramfs ({} files)",
+                    st.ramfs.len()
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    uart,
+                    "  pfs: load error: {} (keeping seeded ramfs, {} files)",
+                    e,
+                    st.ramfs.len()
+                );
+            }
+        }
+    } else {
+        let _ = writeln!(
+            uart,
+            "  pfs: no block device, using seeded ramfs ({} files)",
+            st.ramfs.len()
+        );
+    }
 
     // Terminal window (bottom of the z-order); viewer on top/right.
     let term_id = st.alloc_id();
@@ -452,7 +486,7 @@ pub fn init(uart: &mut Uart) -> bool {
         "  gui: terminal window id={} 620x470, viewer id={} 550x420 (/notes/fa.txt)",
         term_id, viewer_id
     );
-    st.term_lines.push(String::from("ParsaOS M13 shell ready - type 'help'"));
+    st.term_lines.push(String::from("ParsaOS 0.14 shell ready - type 'help'"));
     st.term_lines.push(String::from("Click a titlebar to drag; X closes."));
 
     unsafe {
@@ -481,13 +515,13 @@ fn draw_desktop(st: &GuiState) {
         scr_rect(0, y, FB_WIDTH as i32, h, (r << 16) | (g << 8) | bl);
     }
     // Subtle desktop hint below the windows.
-    scr_text(24, 606, 0x1C5270, "ParsaOS M13 desktop");
+    scr_text(24, 606, 0x1C5270, "ParsaOS M14 desktop");
     scr_text(24, 634, 0x163E57, "drag titlebar / click to raise / X closes");
 
     // Top bar.
     scr_rect(0, 0, FB_WIDTH as i32, TOPBAR_H, 0x0B1D33);
     scr_rect(0, TOPBAR_H - 2, FB_WIDTH as i32, 2, 0x2EC4B6);
-    scr_text(16, 24, 0x7FD4FF, "ParsaOS M13");
+    scr_text(16, 24, 0x7FD4FF, "ParsaOS 0.14");
     let layout = match st.layout {
         KbdLayout::En => "layout: EN",
         KbdLayout::Fa => "layout: FA",
@@ -1009,6 +1043,7 @@ fn shell_exec(st: &mut GuiState, line: &str) {
             shell_log(st, "  open <file>      show file in viewer");
             shell_log(st, "  windows          list open windows");
             shell_log(st, "  uname / uptime   system info");
+            shell_log(st, "  sync             save ramfs to ParsaFS disk");
             shell_log(st, "  clear            clear terminal");
         }
         "ls" => {
@@ -1103,8 +1138,27 @@ fn shell_exec(st: &mut GuiState, line: &str) {
             };
             shell_log(st, &s);
         }
+        "sync" => {
+            if !super::blk::ready() {
+                shell_log(st, "sync: no virtio-blk device attached");
+            } else {
+                match super::blk::save_ramfs(&st.ramfs) {
+                    Ok((files, bytes)) => {
+                        let msg = format!(
+                            "synced {} files ({} bytes) to ParsaFS on virtio-blk",
+                            files, bytes
+                        );
+                        shell_log(st, &msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("sync failed: {}", e);
+                        shell_log(st, &msg);
+                    }
+                }
+            }
+        }
         "uname" => {
-            shell_log(st, "ParsaOS 0.13 aarch64 (QEMU virt) gui+ramfs+shell");
+            shell_log(st, "ParsaOS 0.14 aarch64 (QEMU virt) gui+ramfs+shell+blk");
         }
         "uptime" => {
             let ticks = TICK_COUNT.load(Ordering::Relaxed);

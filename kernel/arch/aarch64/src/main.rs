@@ -1,4 +1,4 @@
-//! ParsaOS aarch64 kernel — milestone 13: simple GUI / window manager.
+//! ParsaOS aarch64 kernel — milestone 13-14: GUI window manager + virtio-blk storage.
 //! Milestones 1-6: boot, exception vectors, GICv2, generic timer,
 //! EL1 MMU + frame allocator, ramfb framebuffer, heap allocator, and
 //! virtio-mmio keyboard input (EN/FA ISIRI 9147, Alt+Shift).
@@ -30,6 +30,8 @@ mod ramfs;
 mod input;
 /// Desktop compositor, window manager, shell and file viewer.
 mod gui;
+/// Virtio-blk storage driver + ParsaFS snapshot layer (milestone 14).
+mod blk;
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -1301,7 +1303,7 @@ pub extern "C" fn irq_handler() {
 pub extern "C" fn kernel_main() -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "ParsaOS aarch64: hello from ARM64");
-    let _ = writeln!(uart, "  milestone 13: GUI window manager + ramfs shell + file viewer (QEMU virt)");
+    let _ = writeln!(uart, "  milestone 13-14: GUI window manager + virtio-blk ParsaFS (QEMU virt)");
     let _ = writeln!(uart, "  CurrentEL = EL{}", current_el());
     let _ = writeln!(uart, "  MPIDR_EL1 = {:#018x}", mpidr());
     let _ = writeln!(uart, "  MIDR_EL1  = {:#018x}", midr());
@@ -1361,6 +1363,8 @@ pub extern "C" fn kernel_main() -> ! {
             gic_enable_spi(mi);
         }
     }
+    // Polled block device (no GIC SPI needed; used for ParsaFS snapshots).
+    blk::init(&mut uart);
     let freq = timer_init();
     let _ = writeln!(
         uart,

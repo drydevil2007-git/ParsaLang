@@ -1,0 +1,14 @@
+# Counter — a tiny declarative-UI-flavoured script (logic only for now)
+state count = 0
+
+fn tick(step) {
+    count = count + step
+    return count
+}
+
+while count < 10 {
+    tick(3)
+    print("شمارنده: {count}")
+}
+
+print("پایان: {count}")

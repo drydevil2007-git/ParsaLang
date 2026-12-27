@@ -212,7 +212,7 @@ def main():
         "[shell] hi-parsa",
         "[shell] terminal#1",
         "viewer#3",
-        "[shell] ParsaOS 0.14 aarch64 (QEMU virt) gui+ramfs+shell+blk",
+        "[shell] ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm",
         "[shell] up ",
         "[gui] drag start terminal at (300, 70)",
         "[gui] drag end terminal at (340, 100) -> (76, 88)",

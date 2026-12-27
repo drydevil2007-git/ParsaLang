@@ -60,6 +60,16 @@ test-gui: build
 test-blk: build
 	python3 blk_test.py
 
+# Drive the milestone-15 ParsaLang VM via the shell `parsa` command,
+# assert serial [parsa] output and save docs/screenshot-m15.png
+test-parsa: build
+	python3 parsa_test.py
+
+# Host-side ParsaLang compiler + reference VM tests and sample run
+test-lang:
+	cd ../../../lang && cargo test
+	cd ../../../lang && cargo run --quiet --bin parsac -- examples/hello.parsa --run
+
 # Boot with ramfb, screendump after ~3.5s, save docs/screenshot-m4.png
 screenshot: build
 	python3 screenshot.py

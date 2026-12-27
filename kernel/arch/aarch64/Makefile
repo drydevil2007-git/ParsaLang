@@ -47,6 +47,13 @@ test-mouse: build
 test-shell: build
 	python3 shell_test.py
 
+# Drive the milestone-13 desktop: QMP pointer (focus/drag/close viewer,
+# focus/drag terminal) + HMP sendkey shell commands (help/ls/cat/echo
+# سلام/open/write/cat/windows/uname/uptime), assert serial evidence and
+# save docs/screenshot-m13.png
+test-gui: build
+	python3 gui_test.py
+
 # Boot with ramfb, screendump after ~3.5s, save docs/screenshot-m4.png
 screenshot: build
 	python3 screenshot.py

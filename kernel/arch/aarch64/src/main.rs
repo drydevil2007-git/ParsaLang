@@ -1,12 +1,12 @@
-//! ParsaOS aarch64 kernel bring-up — milestone 6: keyboard input.
-//! Milestones 1-4: boot, exception vectors, GICv2, generic timer,
-//! EL1 MMU (identity map + high-VA page), frame allocator, ramfb
-//! framebuffer with a bitmap font (Latin + Persian «پارسا»).
-//! Milestone 5 added a global heap allocator (`alloc`: Box/Vec/String)
-//! and runs the vendored RTL shaping logic in-kernel. Milestone 6
-//! adds a virtio-mmio keyboard: evdev events decoded through Latin
-//! and Persian ISIRI 9147 layouts, Alt+Shift toggles, echo to UART
-//! and the framebuffer.
+//! ParsaOS aarch64 kernel — milestone 13: simple GUI / window manager.
+//! Milestones 1-6: boot, exception vectors, GICv2, generic timer,
+//! EL1 MMU + frame allocator, ramfb framebuffer, heap allocator, and
+//! virtio-mmio keyboard input (EN/FA ISIRI 9147, Alt+Shift).
+//! Milestone 13 adds a unified virtio-input driver (keyboard + tablet
+//! pointer told apart by config-space EV_BITS), a backbuffered desktop
+//! compositor with draggable/focusable/closable windows, a heap-backed
+//! ramfs with a terminal shell, and a Persian/English file viewer using
+//! the vendored RTL shaper with the generated 24px glyph atlas.
 #![no_std]
 #![no_main]
 
@@ -21,6 +21,15 @@ mod rtl;
 /// Persian ISIRI 9147 keymap data, vendored from justOS (GPL).
 #[path = "../../../input/keymap_fa.rs"]
 mod keymap_fa;
+
+/// Generated 24px Persian/Latin glyph atlas (OFL-1.1, tools/gen_font.py).
+mod font_fa;
+/// Heap-backed in-memory filesystem.
+mod ramfs;
+/// Virtio-mmio keyboard + pointer input driver.
+mod input;
+/// Desktop compositor, window manager, shell and file viewer.
+mod gui;
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -1194,6 +1203,15 @@ fn gic_init() {
     }
 }
 
+/// Enable one SPI in the GIC distributor (priority + target CPU0).
+fn gic_enable_spi(intid: u32) {
+    unsafe {
+        write_volatile((GICD_IPRIORITYR + intid as usize) as *mut u8, 0x80);
+        write_volatile((GICD + 0x800 + intid as usize) as *mut u8, 0x01);
+        mmio_write(GICD + 0x100 + 4 * (intid as usize / 32), 1 << (intid % 32));
+    }
+}
+
 // ---------------------------------------------------------------------
 // ARM generic (virtual) timer, 1-second periodic tick.
 static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -1218,520 +1236,6 @@ fn timer_rearm() {
     }
 }
 
-
-// ---------------------------------------------------------------------
-// Keyboard input via virtio-mmio — milestone 6.
-//
-// QEMU virt exposes 32 virtio-mmio transports at 0x0a000000, 0x200
-// apart; INTID = 48 + transport index (SPI 16 + index). We scan for
-// device ID 18 (input), initialise the modern (version 2) interface,
-// set up the event virtqueue (queue 0) with 64 event buffers, and
-// process evdev events from the IRQ handler, with a poll on every
-// main-loop wakeup as a safety net (documented hybrid: IRQ is the
-// fast path, polling guarantees no event is ever stuck).
-//
-// Decoding: evdev code -> USB HID usage -> character via Latin layout
-// or the vendored Persian ISIRI 9147 tables (kernel/input/keymap_fa.rs).
-// Alt+Shift toggles Fa/En, like justOS. Typed text echoes to UART and
-// to a text line on the framebuffer (Latin glyphs; Persian input is
-// shown as layout indicator + codepoint until a presentation-form
-// font renderer lands).
-
-const VIRTIO_MMIO_BASE: usize = 0x0a00_0000;
-const VIRTIO_MMIO_STRIDE: usize = 0x200;
-const VIRTIO_MMIO_COUNT: usize = 32;
-const VIRTIO_MAGIC: u32 = 0x7472_6976; // "virt"
-const VIRTIO_DEV_INPUT: u32 = 18;
-
-// virtio-mmio register offsets (modern, version 2)
-const VMMIO_MAGIC: usize = 0x00;
-const VMMIO_VERSION: usize = 0x04;
-const VMMIO_DEVICE_ID: usize = 0x08;
-const VMMIO_DEVICE_FEATURES: usize = 0x10;
-const VMMIO_DEVICE_FEATURES_SEL: usize = 0x14;
-const VMMIO_DRIVER_FEATURES: usize = 0x20;
-const VMMIO_DRIVER_FEATURES_SEL: usize = 0x24;
-const VMMIO_QUEUE_SEL: usize = 0x30;
-const VMMIO_QUEUE_NUM_MAX: usize = 0x34;
-const VMMIO_QUEUE_NUM: usize = 0x38;
-const VMMIO_QUEUE_READY: usize = 0x44;
-const VMMIO_QUEUE_NOTIFY: usize = 0x50;
-const VMMIO_INTERRUPT_STATUS: usize = 0x60;
-const VMMIO_INTERRUPT_ACK: usize = 0x64;
-const VMMIO_STATUS: usize = 0x70;
-const VMMIO_QUEUE_DESC_LOW: usize = 0x80;
-const VMMIO_QUEUE_DESC_HIGH: usize = 0x84;
-const VMMIO_QUEUE_DRIVER_LOW: usize = 0x90;
-const VMMIO_QUEUE_DRIVER_HIGH: usize = 0x94;
-const VMMIO_QUEUE_DEVICE_LOW: usize = 0xa0;
-const VMMIO_QUEUE_DEVICE_HIGH: usize = 0xa4;
-
-const VIRTIO_STATUS_ACKNOWLEDGE: u32 = 1;
-const VIRTIO_STATUS_DRIVER: u32 = 2;
-const VIRTIO_STATUS_DRIVER_OK: u32 = 4;
-const VIRTIO_STATUS_FEATURES_OK: u32 = 8;
-
-const VQ_SIZE: usize = 64;
-const EV_BUF_SIZE: usize = 8; // virtio_input_event {u16 type, u16 code, u32 value}
-
-static KBD_BASE: AtomicU64 = AtomicU64::new(0);
-static KBD_INTID: AtomicU64 = AtomicU64::new(0);
-static VQ_DESC: AtomicU64 = AtomicU64::new(0);
-static VQ_AVAIL: AtomicU64 = AtomicU64::new(0);
-static VQ_USED: AtomicU64 = AtomicU64::new(0);
-static VQ_BUFFERS: AtomicU64 = AtomicU64::new(0);
-static VQ_LAST_USED: AtomicU64 = AtomicU64::new(0);
-static VQ_AVAIL_IDX: AtomicU64 = AtomicU64::new(0);
-
-fn vmmio_read(base: usize, off: usize) -> u32 {
-    unsafe { mmio_read(base + off) }
-}
-fn vmmio_write(base: usize, off: usize, val: u32) {
-    unsafe { mmio_write(base + off, val) }
-}
-
-/// Offer all event buffers to the device (avail ring) and notify.
-fn kbd_offer_buffers() {
-    let base = KBD_BASE.load(Ordering::Relaxed) as usize;
-    if base == 0 {
-        return;
-    }
-    let desc = VQ_DESC.load(Ordering::Relaxed) as usize;
-    let avail = VQ_AVAIL.load(Ordering::Relaxed) as usize;
-    let buffers = VQ_BUFFERS.load(Ordering::Relaxed) as usize;
-    for i in 0..VQ_SIZE {
-        let d = desc + i * 16;
-        unsafe {
-            write_volatile(d as *mut u64, (buffers + i * EV_BUF_SIZE) as u64);
-            write_volatile((d + 8) as *mut u32, EV_BUF_SIZE as u32);
-            write_volatile((d + 12) as *mut u16, 2); // VIRTQ_DESC_F_WRITE
-            write_volatile((d + 14) as *mut u16, 0);
-            // avail ring: flags(2) idx(2) ring[VQ_SIZE]
-            write_volatile((avail + 4 + i * 2) as *mut u16, i as u16);
-        }
-    }
-    let idx = VQ_AVAIL_IDX.load(Ordering::Relaxed) + VQ_SIZE as u64;
-    VQ_AVAIL_IDX.store(idx, Ordering::Relaxed);
-    unsafe { write_volatile((avail + 2) as *mut u16, idx as u16) };
-    cache_clean(desc, VQ_SIZE * 16);
-    cache_clean(avail, 4 + VQ_SIZE * 2);
-    unsafe { asm!("dsb sy") };
-    vmmio_write(base, VMMIO_QUEUE_NOTIFY, 0);
-}
-
-/// Re-offer one consumed buffer to the device.
-fn kbd_requeue(id: usize) {
-    let base = KBD_BASE.load(Ordering::Relaxed) as usize;
-    if base == 0 {
-        return;
-    }
-    let avail = VQ_AVAIL.load(Ordering::Relaxed) as usize;
-    let idx = VQ_AVAIL_IDX.load(Ordering::Relaxed);
-    unsafe {
-        write_volatile((avail + 4 + (idx as usize % VQ_SIZE) * 2) as *mut u16, id as u16);
-    }
-    VQ_AVAIL_IDX.store(idx + 1, Ordering::Relaxed);
-    unsafe { write_volatile((avail + 2) as *mut u16, (idx + 1) as u16) };
-    cache_clean(avail, 4 + VQ_SIZE * 2);
-    unsafe { asm!("dsb sy") };
-    vmmio_write(base, VMMIO_QUEUE_NOTIFY, 0);
-}
-
-/// Scan transports, initialise the first input device. Returns INTID.
-fn keyboard_init(uart: &mut Uart) -> Option<u32> {
-    for i in 0..VIRTIO_MMIO_COUNT {
-        let base = VIRTIO_MMIO_BASE + i * VIRTIO_MMIO_STRIDE;
-        if vmmio_read(base, VMMIO_MAGIC) != VIRTIO_MAGIC {
-            continue;
-        }
-        let version = vmmio_read(base, VMMIO_VERSION);
-        let device_id = vmmio_read(base, VMMIO_DEVICE_ID);
-        if device_id != VIRTIO_DEV_INPUT {
-            continue;
-        }
-        // Reset, then ACKNOWLEDGE | DRIVER.
-        vmmio_write(base, VMMIO_STATUS, 0);
-        vmmio_write(base, VMMIO_STATUS, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
-        let (desc, avail, used, buffers, qnum);
-        if version == 2 {
-            // Modern: accept VIRTIO_F_VERSION_1 (bit 32) if offered.
-            vmmio_write(base, VMMIO_DEVICE_FEATURES_SEL, 1);
-            let feat_hi = vmmio_read(base, VMMIO_DEVICE_FEATURES);
-            vmmio_write(base, VMMIO_DRIVER_FEATURES_SEL, 0);
-            vmmio_write(base, VMMIO_DRIVER_FEATURES, 0);
-            vmmio_write(base, VMMIO_DRIVER_FEATURES_SEL, 1);
-            vmmio_write(base, VMMIO_DRIVER_FEATURES, feat_hi & 1);
-            vmmio_write(
-                base,
-                VMMIO_STATUS,
-                VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES_OK,
-            );
-            if vmmio_read(base, VMMIO_STATUS) & VIRTIO_STATUS_FEATURES_OK == 0 {
-                let _ = writeln!(uart, "  keyboard: FEATURES_OK rejected by device");
-                return None;
-            }
-            vmmio_write(base, VMMIO_QUEUE_SEL, 0);
-            let num_max = vmmio_read(base, VMMIO_QUEUE_NUM_MAX);
-            if num_max == 0 {
-                let _ = writeln!(uart, "  keyboard: event queue unavailable");
-                return None;
-            }
-            qnum = core::cmp::min(VQ_SIZE as u32, num_max);
-            vmmio_write(base, VMMIO_QUEUE_NUM, qnum);
-            desc = frame_alloc()?;
-            avail = frame_alloc()?;
-            used = frame_alloc()?;
-            buffers = frame_alloc()?;
-            for page in [desc, avail, used, buffers] {
-                unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE_SIZE) };
-            }
-            vmmio_write(base, VMMIO_QUEUE_DESC_LOW, desc as u32);
-            vmmio_write(base, VMMIO_QUEUE_DESC_HIGH, (desc >> 32) as u32);
-            vmmio_write(base, VMMIO_QUEUE_DRIVER_LOW, avail as u32);
-            vmmio_write(base, VMMIO_QUEUE_DRIVER_HIGH, (avail >> 32) as u32);
-            vmmio_write(base, VMMIO_QUEUE_DEVICE_LOW, used as u32);
-            vmmio_write(base, VMMIO_QUEUE_DEVICE_HIGH, (used >> 32) as u32);
-            vmmio_write(base, VMMIO_QUEUE_READY, 1);
-        } else if version == 1 {
-            // Legacy (QEMU virt default): 32-bit features, queue laid
-            // out as desc table + avail ring, used ring page-aligned
-            // after, addressed by QueuePFN. GuestPageSize/QueueAlign
-            // registers only exist in this interface.
-            const VMMIO_GUEST_PAGE_SIZE: usize = 0x28;
-            const VMMIO_QUEUE_ALIGN: usize = 0x3c;
-            const VMMIO_QUEUE_PFN: usize = 0x40;
-            vmmio_write(base, VMMIO_DRIVER_FEATURES, 0);
-            vmmio_write(base, VMMIO_GUEST_PAGE_SIZE, PAGE_SIZE as u32);
-            vmmio_write(base, VMMIO_QUEUE_SEL, 0);
-            let num_max = vmmio_read(base, VMMIO_QUEUE_NUM_MAX);
-            if num_max == 0 {
-                let _ = writeln!(uart, "  keyboard: event queue unavailable");
-                return None;
-            }
-            qnum = core::cmp::min(VQ_SIZE as u32, num_max);
-            vmmio_write(base, VMMIO_QUEUE_NUM, qnum);
-            // Two contiguous frames: [desc|avail][used], plus buffers.
-            desc = frame_alloc()?;
-            let second = frame_alloc()?;
-            if second != desc + PAGE_SIZE {
-                let _ = writeln!(uart, "  keyboard: queue frames not contiguous");
-                return None;
-            }
-            avail = desc + qnum as usize * 16;
-            used = second;
-            buffers = frame_alloc()?;
-            for page in [desc, second, buffers] {
-                unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE_SIZE) };
-            }
-            vmmio_write(base, VMMIO_QUEUE_ALIGN, PAGE_SIZE as u32);
-            vmmio_write(base, VMMIO_QUEUE_PFN, (desc >> 12) as u32);
-        } else {
-            let _ = writeln!(uart, "  keyboard: virtio-mmio v{} not supported", version);
-            return None;
-        }
-
-        KBD_BASE.store(base as u64, Ordering::Relaxed);
-        VQ_DESC.store(desc as u64, Ordering::Relaxed);
-        VQ_AVAIL.store(avail as u64, Ordering::Relaxed);
-        VQ_USED.store(used as u64, Ordering::Relaxed);
-        VQ_BUFFERS.store(buffers as u64, Ordering::Relaxed);
-        VQ_LAST_USED.store(0, Ordering::Relaxed);
-        VQ_AVAIL_IDX.store(0, Ordering::Relaxed);
-
-        kbd_offer_buffers();
-        let status = if version == 2 {
-            VIRTIO_STATUS_ACKNOWLEDGE
-                | VIRTIO_STATUS_DRIVER
-                | VIRTIO_STATUS_FEATURES_OK
-                | VIRTIO_STATUS_DRIVER_OK
-        } else {
-            VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_DRIVER_OK
-        };
-        vmmio_write(base, VMMIO_STATUS, status);
-        let intid = 48 + i as u32;
-        KBD_INTID.store(intid as u64, Ordering::Relaxed);
-        let _ = writeln!(
-            uart,
-            "  keyboard: virtio-input at {:#x} (transport {}, INTID {}, queue {})",
-            base, i, intid, qnum
-        );
-        return Some(intid);
-    }
-    let _ = writeln!(uart, "  keyboard: no virtio-input device (run QEMU with -device virtio-keyboard-device)");
-    None
-}
-
-/// Enable one SPI in the GIC distributor (priority + target CPU0).
-fn gic_enable_spi(intid: u32) {
-    unsafe {
-        // Priority byte.
-        write_volatile((GICD_IPRIORITYR + intid as usize) as *mut u8, 0x80);
-        // Target: ITARGETSR at GICD+0x800, byte per INTID, CPU0 = 0x01.
-        write_volatile((GICD + 0x800 + intid as usize) as *mut u8, 0x01);
-        // Enable: ISENABLERn at GICD+0x100 + 4*(intid/32).
-        mmio_write(GICD + 0x100 + 4 * (intid as usize / 32), 1 << (intid % 32));
-    }
-}
-
-// --- Key decoding ---------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq)]
-enum KbdLayout {
-    En,
-    Fa,
-}
-
-static mut KBD_LAYOUT: KbdLayout = KbdLayout::En;
-static mut KBD_SHIFT: bool = false;
-static mut KBD_ALT: bool = false;
-static mut KBD_ALTGR: bool = false;
-static mut KBD_CAPS: bool = false;
-static mut KBD_LINE: alloc::string::String = alloc::string::String::new();
-
-/// evdev code -> USB HID usage (0 = unmapped / modifier handled apart).
-fn evdev_to_hid(code: u16) -> u8 {
-    match code {
-        // Letters (evdev positions -> HID alphabetical usages 0x04..0x1D)
-        30 => 0x04, // A
-        48 => 0x05, // B
-        46 => 0x06, // C
-        32 => 0x07, // D
-        18 => 0x08, // E
-        33 => 0x09, // F
-        34 => 0x0A, // G
-        35 => 0x0B, // H
-        23 => 0x0C, // I
-        36 => 0x0D, // J
-        37 => 0x0E, // K
-        38 => 0x0F, // L
-        50 => 0x10, // M
-        49 => 0x11, // N
-        24 => 0x12, // O
-        25 => 0x13, // P
-        16 => 0x14, // Q
-        19 => 0x15, // R
-        31 => 0x16, // S
-        20 => 0x17, // T
-        22 => 0x18, // U
-        47 => 0x19, // V
-        17 => 0x1A, // W
-        45 => 0x1B, // X
-        21 => 0x1C, // Y
-        44 => 0x1D, // Z
-        // Number row
-        2..=10 => 0x1E + (code - 2) as u8, // 1..9
-        11 => 0x27,                        // 0
-        12 => 0x2D,                        // minus
-        13 => 0x2E,                        // equal
-        26 => 0x2F,                        // [
-        27 => 0x30,                        // ]
-        43 => 0x31,                        // backslash
-        39 => 0x33,                        // ;
-        40 => 0x34,                        // '
-        41 => 0x35,                        // `
-        51 => 0x36,                        // ,
-        52 => 0x37,                        // .
-        53 => 0x38,                        // /
-        57 => 0x2C,                        // space
-        _ => 0,
-    }
-}
-
-fn latin_char(hid: u8, shift: bool, caps: bool) -> Option<char> {
-    let upper = shift ^ caps;
-    let c = match hid {
-        0x04..=0x1D => {
-            let base = if upper { b'A' } else { b'a' };
-            (base + (hid - 0x04)) as char
-        }
-        0x1E..=0x27 => {
-            let digits = b"1234567890";
-            let shifted = b"!@#$%^&*()";
-            if shift { shifted[(hid - 0x1E) as usize] as char } else { digits[(hid - 0x1E) as usize] as char }
-        }
-        0x2C => ' ',
-        0x2D => if shift { '_' } else { '-' },
-        0x2E => if shift { '+' } else { '=' },
-        0x2F => if shift { '{' } else { '[' },
-        0x30 => if shift { '}' } else { ']' },
-        0x31 => if shift { '|' } else { '\\' },
-        0x33 => if shift { ':' } else { ';' },
-        0x34 => if shift { '"' } else { '\'' },
-        0x35 => if shift { '~' } else { '`' },
-        0x36 => if shift { '<' } else { ',' },
-        0x37 => if shift { '>' } else { '.' },
-        0x38 => if shift { '?' } else { '/' },
-        _ => return None,
-    };
-    Some(c)
-}
-
-fn fa_char(hid: u8, shift: bool, altgr: bool) -> Option<char> {
-    let pick = |e: keymap_fa::Entry| {
-        let c = if altgr { e.3 } else if shift { e.2 } else { e.1 };
-        if c == keymap_fa::N { None } else { Some(c) }
-    };
-    if (0x04..=0x1D).contains(&hid) {
-        let (n, s, a) = keymap_fa::FA_LETTERS[(hid - 0x04) as usize];
-        return pick((hid, n, s, a));
-    }
-    for &e in keymap_fa::FA.iter().chain(keymap_fa::COMMON.iter()) {
-        if e.0 == hid {
-            return pick(e);
-        }
-    }
-    None
-}
-
-/// Redraw the typed-text line + layout indicator on the framebuffer.
-/// Latin text renders as glyphs; non-Latin chars show as U+XXXX so the
-/// echo is still visible until a presentation-form font renderer.
-fn fb_draw_input() {
-    if FB_ADDR.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    let (line, layout) = unsafe { (KBD_LINE.clone(), KBD_LAYOUT) };
-    // Input panel below the info lines.
-    fb_rect(80, 540, FB_WIDTH - 160, 110, 0x0E2A47);
-    fb_rect(80, 540, FB_WIDTH - 160, 4, 0xFFD166);
-    fb_text(104, 556, 3, 0xFFD166, if layout == KbdLayout::Fa { "FA" } else { "EN" });
-    fb_text(104, 592, 3, 0x7FD4FF, "type:");
-    let mut shown = alloc::string::String::new();
-    for c in line.chars() {
-        if c.is_ascii() && !c.is_control() {
-            shown.push(c);
-        } else {
-            shown.push_str(&alloc::format!("<U+{:04X}>", c as u32));
-        }
-        if shown.len() > 52 {
-            break;
-        }
-    }
-    fb_text(220, 592, 3, 0xFFFFFF, &shown);
-    let base = FB_ADDR.load(Ordering::Relaxed) as usize;
-    cache_clean(base + 540 * FB_STRIDE, 110 * FB_STRIDE);
-}
-
-/// Handle one evdev event (type/code/value from virtio-input).
-fn kbd_handle_event(ev_type: u16, code: u16, value: u32) {
-    const EV_KEY: u16 = 1;
-    if ev_type != EV_KEY {
-        return;
-    }
-    let pressed = value == 1;
-    let repeated = value == 2;
-    let mut uart = Uart;
-    unsafe {
-        match code {
-            42 | 54 => {
-                // Shift L/R. Alt+Shift (completing the pair) toggles layout.
-                if pressed && KBD_ALT {
-                    KBD_LAYOUT = if KBD_LAYOUT == KbdLayout::En { KbdLayout::Fa } else { KbdLayout::En };
-                    let _ = writeln!(uart, "\n[layout: {}]", if KBD_LAYOUT == KbdLayout::Fa { "FA" } else { "EN" });
-                    fb_draw_input();
-                }
-                KBD_SHIFT = pressed || repeated;
-                return;
-            }
-            56 => {
-                // Left Alt. Shift+Alt completing the pair also toggles.
-                if pressed && KBD_SHIFT {
-                    KBD_LAYOUT = if KBD_LAYOUT == KbdLayout::En { KbdLayout::Fa } else { KbdLayout::En };
-                    let _ = writeln!(uart, "\n[layout: {}]", if KBD_LAYOUT == KbdLayout::Fa { "FA" } else { "EN" });
-                    fb_draw_input();
-                }
-                KBD_ALT = pressed || repeated;
-                return;
-            }
-            100 => {
-                KBD_ALTGR = pressed || repeated; // Right Alt = AltGr
-                return;
-            }
-            58 => {
-                if pressed {
-                    KBD_CAPS = !KBD_CAPS;
-                }
-                return;
-            }
-            14 => {
-                // Backspace
-                if pressed || repeated {
-                    KBD_LINE.pop();
-                    let _ = write!(uart, "\u{8} \u{8}");
-                    fb_draw_input();
-                }
-                return;
-            }
-            28 => {
-                // Enter
-                if pressed {
-                    let _ = writeln!(uart, "\n[line: {}]", KBD_LINE);
-                    KBD_LINE.clear();
-                    fb_draw_input();
-                }
-                return;
-            }
-            _ => {}
-        }
-        if !pressed && !repeated {
-            return;
-        }
-        let hid = evdev_to_hid(code);
-        if hid == 0 {
-            return;
-        }
-        let c = match KBD_LAYOUT {
-            KbdLayout::En => latin_char(hid, KBD_SHIFT, KBD_CAPS),
-            KbdLayout::Fa => fa_char(hid, KBD_SHIFT, KBD_ALTGR),
-        };
-        if let Some(c) = c {
-            KBD_LINE.push(c);
-            let _ = write!(uart, "{}", c);
-            fb_draw_input();
-        }
-    }
-}
-
-/// Drain completed event buffers from the used ring, re-offer them.
-fn kbd_poll() {
-    let base = KBD_BASE.load(Ordering::Relaxed) as usize;
-    if base == 0 {
-        return;
-    }
-    let used = VQ_USED.load(Ordering::Relaxed) as usize;
-    let buffers = VQ_BUFFERS.load(Ordering::Relaxed) as usize;
-    // Acknowledge device interrupt if pending (also in IRQ path).
-    let istatus = vmmio_read(base, VMMIO_INTERRUPT_STATUS);
-    if istatus != 0 {
-        vmmio_write(base, VMMIO_INTERRUPT_ACK, istatus);
-    }
-    cache_clean_invalidate(used, PAGE_SIZE);
-    cache_clean_invalidate(buffers, PAGE_SIZE);
-    let used_idx = unsafe { read_volatile((used + 2) as *const u16) } as u64;
-    let mut last = VQ_LAST_USED.load(Ordering::Relaxed);
-    let mut processed = 0usize;
-    while last != used_idx {
-        let slot = (last as usize) % VQ_SIZE;
-        // used ring entry: id u32, len u32 at used+4+slot*8
-        let id = unsafe { read_volatile((used + 4 + slot * 8) as *const u32) } as usize;
-        if id < VQ_SIZE {
-            let buf = buffers + id * EV_BUF_SIZE;
-            let ev_type = unsafe { read_volatile(buf as *const u16) };
-            let code = unsafe { read_volatile((buf + 2) as *const u16) };
-            let value = unsafe { read_volatile((buf + 4) as *const u32) };
-            kbd_handle_event(ev_type, code, value);
-            kbd_requeue(id);
-        }
-        last = last.wrapping_add(1);
-        processed += 1;
-        if processed > VQ_SIZE * 4 {
-            break; // safety: never spin forever on a corrupt ring
-        }
-    }
-    if processed > 0 {
-        VQ_LAST_USED.store(last, Ordering::Relaxed);
-    }
-}
 
 // ---------------------------------------------------------------------
 // Rust exception handlers (called from the asm stubs above).
@@ -1775,11 +1279,15 @@ pub extern "C" fn irq_handler() {
         // Rearm first so the period stays 1s regardless of print time.
         timer_rearm();
         let n = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-        fb_draw_tick(n);
+        gui::mark_dirty();
         let mut uart = Uart;
         let _ = writeln!(uart, "tick {}", n);
-    } else if intid as u64 == KBD_INTID.load(Ordering::Relaxed) && intid != 0 {
-        kbd_poll();
+    } else if intid != 0
+        && (intid == input::kbd_intid() || intid == input::mouse_intid())
+    {
+        // IRQ fast path: drain virtqueues into the event ring only.
+        input::poll_all();
+        gui::mark_dirty();
     } else {
         let mut uart = Uart;
         let _ = writeln!(uart, "unexpected IRQ {}", intid);
@@ -1793,7 +1301,7 @@ pub extern "C" fn irq_handler() {
 pub extern "C" fn kernel_main() -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "ParsaOS aarch64: hello from ARM64");
-    let _ = writeln!(uart, "  milestone 6: virtio keyboard, EN/FA Alt+Shift (QEMU virt)");
+    let _ = writeln!(uart, "  milestone 13: GUI window manager + ramfs shell + file viewer (QEMU virt)");
     let _ = writeln!(uart, "  CurrentEL = EL{}", current_el());
     let _ = writeln!(uart, "  MPIDR_EL1 = {:#018x}", mpidr());
     let _ = writeln!(uart, "  MIDR_EL1  = {:#018x}", midr());
@@ -1842,9 +1350,16 @@ pub extern "C" fn kernel_main() -> ! {
     }
 
     gic_init();
-    if let Some(intid) = keyboard_init(&mut uart) {
-        gic_enable_spi(intid);
-        fb_draw_input();
+    let input_devices = input::init(&mut uart);
+    if input_devices > 0 {
+        let ki = input::kbd_intid();
+        if ki != 0 {
+            gic_enable_spi(ki);
+        }
+        let mi = input::mouse_intid();
+        if mi != 0 {
+            gic_enable_spi(mi);
+        }
     }
     let freq = timer_init();
     let _ = writeln!(
@@ -1852,6 +1367,9 @@ pub extern "C" fn kernel_main() -> ! {
         "  GICv2 up, virtual timer PPI {} armed, CNTFRQ = {} Hz (1s tick)",
         TIMER_INTID, freq
     );
+    if !gui::init(&mut uart) {
+        let _ = writeln!(uart, "  gui: init failed, continuing headless (serial only)");
+    }
 
     // Optional self-test: `cargo build --features sync-test` triggers a
     // synchronous exception (BRK) to verify the sync handler prints
@@ -1863,12 +1381,19 @@ pub extern "C" fn kernel_main() -> ! {
 
     // Unmask IRQs only now that vectors + GIC + timer are ready.
     unsafe { asm!("msr DAIFClr, #2") };
-    let _ = writeln!(uart, "  IRQs unmasked, waiting for ticks + keys (wfi)");
+    let _ = writeln!(uart, "  IRQs unmasked, desktop running (wfi loop)");
 
     loop {
-        // IRQ is the fast path; poll after every wakeup (tick or key)
-        // so no keyboard event can ever sit stuck in the used ring.
-        kbd_poll();
+        // IRQ is the fast path; poll after every wakeup (tick or input)
+        // so no event can ever sit stuck in a used ring, then decode
+        // events and repaint only when something changed.
+        input::poll_all();
+        while let Some(ev) = input::pop_event() {
+            gui::on_input(ev);
+        }
+        if gui::take_dirty() {
+            gui::render();
+        }
         unsafe { asm!("wfi") };
     }
 }

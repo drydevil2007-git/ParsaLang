@@ -11,7 +11,8 @@ but an independent design: our kernel, our language, our rules.
 - [x] ARM64 boot stub: boots on QEMU virt, PL011 UART output
 - [x] Exception vectors + GIC + generic timer (1s ticks, verified in QEMU)
 - [x] MMU / paging / page allocator (identity map + high-VA page, frame allocator self-test, QEMU-verified)
-- [ ] Framebuffer + GUI
+- [x] Framebuffer (ramfb via fw_cfg, 1280x720, bitmap font, Latin + Persian «پارسا» joined forms, tick counter in status bar; screenshot in `docs/screenshot-m4.png`)
+- [ ] GUI / window system + input
 - [ ] Storage / input drivers
 - [ ] x86_64 port
 - [ ] App language: design phase (see `lang/DESIGN.md`)

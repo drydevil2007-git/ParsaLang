@@ -1,5 +1,5 @@
 [package]
-name = "justos-aarch64"
+name = "parsaos-aarch64"
 version = "0.1.0"
 edition = "2021"
 
@@ -8,7 +8,7 @@ edition = "2021"
 sync-test = []
 
 [[bin]]
-name = "justos-aarch64"
+name = "parsaos-aarch64"
 path = "src/main.rs"
 
 [profile.release]

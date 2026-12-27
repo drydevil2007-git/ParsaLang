@@ -10,7 +10,7 @@ but an independent design: our kernel, our language, our rules.
 
 - [x] ARM64 boot stub: boots on QEMU virt, PL011 UART output
 - [x] Exception vectors + GIC + generic timer (1s ticks, verified in QEMU)
-- [ ] MMU / paging / page allocator
+- [x] MMU / paging / page allocator (identity map + high-VA page, frame allocator self-test, QEMU-verified)
 - [ ] Framebuffer + GUI
 - [ ] Storage / input drivers
 - [ ] x86_64 port

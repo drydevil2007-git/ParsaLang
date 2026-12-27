@@ -1,4 +1,4 @@
-KERNEL := target/aarch64-unknown-none/release/justos-aarch64
+KERNEL := target/aarch64-unknown-none/release/parsaos-aarch64
 QEMU   ?= qemu-system-aarch64
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 

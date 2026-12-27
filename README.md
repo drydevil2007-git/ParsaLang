@@ -22,8 +22,10 @@ and improve it under the terms in `LICENSE`. Derived parts from
 - [x] Framebuffer (ramfb via fw_cfg, 1280x720, bitmap font, Latin + Persian «پارسا» joined forms, tick counter in status bar; screenshot in `docs/screenshot-m4.png`)
 - [x] Persian/Arabic RTL shaping + bidi ordering vendored from justOS (`kernel/text/rtl.rs`, host tests pass; not yet wired into the framebuffer renderer)
 - [x] Persian ISIRI 9147 keymap data vendored from justOS (`kernel/input/keymap_fa.rs`; waiting for input drivers)
-- [ ] GUI / window system + input
-- [ ] Storage / input drivers
+- [x] Kernel heap: 4 MiB free-list global allocator over frame-allocator memory (`alloc`: Box/Vec/String/BTreeMap self-test PASS in QEMU; vendored RTL shaping now runs in-kernel)
+- [x] Keyboard input: virtio-mmio keyboard (legacy + modern transports), evdev decoding, Latin + Persian ISIRI 9147 layouts, Alt+Shift toggle, UART + framebuffer echo (QEMU sendkey-verified: `hi` + Alt+Shift + سلام; `make test-keyboard` in `kernel/arch/aarch64/`)
+- [ ] GUI / window system
+- [ ] Storage drivers, mouse
 - [ ] x86_64 port
 - [ ] App language: design phase (see `lang/DESIGN.md`)
 - [ ] First native app written in our language

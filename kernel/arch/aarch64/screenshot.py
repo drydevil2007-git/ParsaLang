@@ -66,7 +66,7 @@ def main():
             os.unlink(p)
     proc = subprocess.Popen([
         "qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72",
-        "-m", "512M", "-device", "ramfb", "-display", "none",
+        "-m", "512M", "-device", "ramfb", "-device", "virtio-keyboard-device", "-display", "none",
         "-serial", f"file:{LOG}", "-monitor", f"unix:{SOCK},server,nowait",
         "-kernel", KERNEL,
     ])

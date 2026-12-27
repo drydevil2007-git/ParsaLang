@@ -13,5 +13,25 @@ files keep their attribution headers and are listed here:
 | `kernel/text/rtl.rs` | `system/libs/justgfx/src/rtl.rs` | Removed the justOS font-atlas dependency (`crate::extra::Extra` / `LETTERS`); `ours()` made public; upstream `rtl_cases.txt` test replaced with self-contained tests; shaping/bidi logic otherwise unchanged |
 | `kernel/input/keymap_fa.rs` | `system/kernel/src/dev/keymap.rs` | Extracted only the Persian ISIRI 9147 tables (`FA`, `FA_LETTERS`, `COMMON`) as data; no driver/translate logic. The Fa layout was originally contributed to justOS by Diti (justOS PR #28) |
 
+## Fonts
+
+The glyph atlas in `kernel/arch/aarch64/src/font_fa.rs` is generated
+by `tools/gen_font.py`, which renders bitmaps from two fonts under
+the **SIL Open Font License, Version 1.1** (OFL-1.1):
+
+- **Noto Sans Arabic Regular** (Version 2.005; Copyright 2015-2020
+  Google LLC) — Arabic-script presentation forms, digits, marks and
+  punctuation.
+- **Liberation Sans Regular** (Version 2.1.5; digitized data
+  Copyright (c) 2010 Google Corporation, Copyright (c) 2012 Red Hat,
+  Inc.) — Latin letters and symbols.
+
+The atlas is a derivative of those fonts and is distributed under
+the OFL-1.1, not the GPL. It is not sold by itself, and it does not
+use the Reserved Font Names "Noto" or "Liberation" as its own name.
+The full OFL text is available at https://scripts.sil.org/OFL .
+Regenerate the atlas with `python3 tools/gen_font.py` (needs Pillow
+and the two fonts installed).
+
 Everything else in this repository is original ParsaOS work, also under
 GPL-3.0-or-later.

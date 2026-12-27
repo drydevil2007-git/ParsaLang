@@ -9,27 +9,43 @@ build:
 
 run: build
 	$(QEMU) -machine virt -cpu cortex-a72 -m 512M -nographic \
-		-device ramfb -device virtio-keyboard-device -serial mon:stdio -kernel $(KERNEL)
+		-device ramfb -device virtio-keyboard-device -device virtio-tablet-device -serial mon:stdio -kernel $(KERNEL)
 
-# Non-interactive evidence run: 7s timeout (1s tick => >=5 ticks),
-# serial captured to qemu.log
+# Non-interactive evidence run: 7s timeout (>=5 one-second ticks,
+# interleaved [task A/B/C] counter lines from the preemptive
+# scheduler, and since milestone 10 the EL0 user evidence: hello/pid
+# via svc, -EFAULT rejection, pid 1 exit(42), pid 2 EL0 data abort
+# killed, ticks continuing after), serial captured to qemu.log
 test: build
 	-timeout 7 $(QEMU) -machine virt -cpu cortex-a72 -m 512M -nographic \
-		-device ramfb -device virtio-keyboard-device -serial file:qemu.log -kernel $(KERNEL)
+		-device ramfb -device virtio-keyboard-device -device virtio-tablet-device -serial file:qemu.log -kernel $(KERNEL)
 	cat qemu.log
 
 # Verify the synchronous-exception handler (BRK) prints ESR/FAR/ELR.
 test-sync:
 	cargo build --release --features sync-test
 	-timeout 3 $(QEMU) -machine virt -cpu cortex-a72 -m 512M -nographic \
-		-device ramfb -device virtio-keyboard-device -serial file:qemu-sync.log -kernel $(KERNEL)
+		-device ramfb -device virtio-keyboard-device -device virtio-tablet-device -serial file:qemu-sync.log -kernel $(KERNEL)
 	cat qemu-sync.log
 	cargo build --release
 
-# Inject keys via monitor sendkey (hi, Alt+Shift, سلام, Enter),
-# capture serial evidence + screenshot to ~/workspace/your_files/parsaos-m6.png
+# Inject keys via monitor sendkey (hi, Alt+Shift, سلام دنیا ۱۲۳ می‌خواهم,
+# Enter), capture serial evidence + screenshots (your_files/parsaos-m7.png,
+# docs/screenshot-m7.png)
 test-keyboard: build
 	python3 keyboard_test.py
+
+# Inject pointer events via QMP input-send-event (click outside the
+# button, then 3 clicks inside), capture serial evidence + screenshots
+# (your_files/parsaos-m8.png, docs/screenshot-m8.png)
+test-mouse: build
+	python3 mouse_test.py
+
+# Drive the ramfs shell via sendkey (help/ls/cat/echo سلام/write/
+# uname/uptime/backspace/clear), assert serial evidence, capture
+# screenshots (your_files/parsaos-m11.png, docs/screenshot-m11.png)
+test-shell: build
+	python3 shell_test.py
 
 # Boot with ramfb, screendump after ~3.5s, save docs/screenshot-m4.png
 screenshot: build

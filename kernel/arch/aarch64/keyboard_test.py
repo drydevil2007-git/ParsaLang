@@ -2,13 +2,17 @@
 """Boot ParsaOS with virtio keyboard, inject keys via QEMU monitor
 sendkey, capture serial log + screenshot.
 
-Sequence: type "hi" (EN), Alt+Shift (toggle to FA), type S G H L
-(= سلام on ISIRI 9147), Enter. Expected serial evidence:
-  hi
+Sequence: type "hi " (EN), Alt+Shift (toggle to FA), then on
+ISIRI 9147: S G H L (سلام), space, N K D H (دنیا), space,
+1 2 3 (۱۲۳), space, L D Shift+B O comma H I L (می‌خواهم, with
+ZWNJ), Enter. Expected serial evidence (milestone 11: keys go to the shell task,
+which mirrors the submitted line; "hi ..." is not a command):
   [layout: FA]
-  سلام
-  [line: hi سلام]  (line buffer holds both)
-Screenshot saved to ~/workspace/your_files/parsaos-m6.png by default.
+  [shell] parsa> hi سلام دنیا ۱۲۳ می‌خواهم
+  [shell] unknown command: hi (try help)
+Screenshots saved to ~/workspace/your_files/parsaos-m7.png and
+docs/screenshot-m7.png by default. The shell prompt line must show
+the Persian shaped and joined (milestone 7 renderer), not <U+XXXX>.
 """
 import os
 import socket
@@ -19,7 +23,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(HERE, "target/aarch64-unknown-none/release/parsaos-aarch64")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
-    "~/workspace/your_files/parsaos-m6.png")
+    "~/workspace/your_files/parsaos-m7.png")
 SOCK = "/tmp/parsaos-monitor-kbd.sock"
 PPM = "/tmp/parsaos-screen-kbd.ppm"
 LOG = os.path.join(HERE, "qemu-kbd.log")
@@ -36,6 +40,7 @@ def main():
         "qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72",
         "-m", "512M", "-device", "ramfb",
         "-device", "virtio-keyboard-device",
+        "-device", "virtio-tablet-device",  # m8: must not confuse keyboard scan
         "-display", "none",
         "-serial", f"file:{LOG}", "-monitor", f"unix:{SOCK},server,nowait",
         "-kernel", KERNEL,
@@ -59,9 +64,22 @@ def main():
         sendkey("i")
         sendkey("spc")
         sendkey("alt-shift")   # toggle EN -> FA
-        sendkey("s")           # س
-        sendkey("g")           # ل
+        for key in ("s", "g", "h", "l"):        # سلام
+            sendkey(key)
+        sendkey("spc")
+        for key in ("n", "k", "d", "h"):        # دنیا
+            sendkey(key)
+        sendkey("spc")
+        for key in ("1", "2", "3"):             # ۱۲۳
+            sendkey(key)
+        sendkey("spc")
+        sendkey("l")           # م
+        sendkey("d")           # ی
+        sendkey("shift-b")     # ZWNJ
+        sendkey("o")           # خ
+        sendkey("comma")       # و
         sendkey("h")           # ا
+        sendkey("i")           # ه
         sendkey("l")           # م
         time.sleep(0.5)
         s.sendall(f"screendump {PPM}\n".encode())
@@ -77,6 +95,9 @@ def main():
             proc.kill()
     w, h, _ = ppm_to_png(PPM, OUT)
     print(f"screenshot: {OUT} ({w}x{h})")
+    docs = os.path.join(HERE, "../../../docs/screenshot-m7.png")
+    ppm_to_png(PPM, docs)
+    print(f"screenshot: {docs} ({w}x{h})")
     with open(LOG, encoding="utf-8", errors="replace") as f:
         print(f.read(), end="")
 

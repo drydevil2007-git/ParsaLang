@@ -20,14 +20,19 @@ and improve it under the terms in `LICENSE`. Derived parts from
 - [x] Exception vectors + GIC + generic timer (1s ticks, verified in QEMU)
 - [x] MMU / paging / page allocator (identity map + high-VA page, frame allocator self-test, QEMU-verified)
 - [x] Framebuffer (ramfb via fw_cfg, 1280x720, bitmap font, Latin + Persian «پارسا» joined forms, tick counter in status bar; screenshot in `docs/screenshot-m4.png`)
-- [x] Persian/Arabic RTL shaping + bidi ordering vendored from justOS (`kernel/text/rtl.rs`, host tests pass; not yet wired into the framebuffer renderer)
+- [x] Persian/Arabic RTL shaping + bidi ordering vendored from justOS (`kernel/text/rtl.rs`, host tests pass; wired into the framebuffer renderer in milestone 7)
 - [x] Persian ISIRI 9147 keymap data vendored from justOS (`kernel/input/keymap_fa.rs`; waiting for input drivers)
 - [x] Kernel heap: 4 MiB free-list global allocator over frame-allocator memory (`alloc`: Box/Vec/String/BTreeMap self-test PASS in QEMU; vendored RTL shaping now runs in-kernel)
 - [x] Keyboard input: virtio-mmio keyboard (legacy + modern transports), evdev decoding, Latin + Persian ISIRI 9147 layouts, Alt+Shift toggle, UART + framebuffer echo (QEMU sendkey-verified: `hi` + Alt+Shift + سلام; `make test-keyboard` in `kernel/arch/aarch64/`)
+- [x] Persian font rendering: presentation-form glyph atlas generated from Noto Sans Arabic + Liberation Sans (OFL, `tools/gen_font.py` -> `kernel/arch/aarch64/src/font_fa.rs`, 354 glyphs incl. lam-alef, Persian digits, vowel marks); typed Persian renders shaped + joined on the framebuffer, mixed EN/FA on one baseline (QEMU sendkey-verified: `hi سلام دنیا ۱۲۳ می‌خواهم`; screenshot in `docs/screenshot-m7.png`)
+- [x] Mouse + cursor: second virtio-input device (tablet absolute coordinates preferred, relative mouse also works), told apart from the keyboard by config-space EV_BITS; arrow cursor with save/restore background, hover/pressed button with click counter, coordinates in the status bar (QMP input-send-event-verified: outside click ignored, 3 inside clicks counted; `make test-mouse` in `kernel/arch/aarch64/`; screenshot in `docs/screenshot-m8.png`)
+- [x] Scheduler: timer-driven preemptive round-robin kernel tasks (100 Hz timer, 100 ms quantum, 1 s tick derived; idle = boot context + tasks A/B/C on their own 64 KiB stacks with guard-frame canaries, full exception-frame context switch incl. FP/SIMD, cooperative yield via SGI; interleaved `[task A/B/C] counter=…` serial output with monotonic per-task counters, task counters + switch count in the status bar; keyboard/mouse tests still pass under preemption)
+- [x] Userspace: EL0 processes as scheduler tasks (pid 1 + pid 2), each with private page tables — kernel identity blocks copied in as EL1-only (AP=00), user region at 0x8000_0000 in 4K L2/L3 pages (code RO+EL0-exec, data/stack RW+NX, guard hole; W^X for EL0), SP_EL0/TTBR0 swapped per switch; embedded hand-written EL0 program, svc syscall ABI (x8: 0=write with user-pointer validation, 1=exit, 2=getpid, 3=yield); QEMU-verified: both pids print hello + pid, kernel-pointer write rejected with -EFAULT, pid 1 exits 42, pid 2 stores to a kernel address -> EL0 data abort (FAR=0x40000000) and is killed while ticks/tasks/input continue (`make test` in `kernel/arch/aarch64/`)
+- [x] Ramfs + shell: heap-backed in-memory filesystem (`BTreeMap` path -> contents, implicit one-level directories, seeded `/welcome.txt` Persian+English, `/readme`, `/notes/fa.txt`, `/notes/todo.txt`; create/read/list API) and a framebuffer terminal shell running as its own kernel task — keyboard IRQ decoder pushes decoded keys into a 256-entry ring, shell consumes them (prompt, backspace line editing, scrolling 10-row terminal replacing the old one-line input panel; header shrunk, m8 button moved into it), commands `help/echo/ls/cat/write/touch/uname/uptime/clear`, shaped Persian output (pure-Persian lines right-aligned), every line mirrored to serial as `[shell] ...` (QEMU sendkey-verified incl. `echo سلام`, write+cat round-trip, backspace fix, clear; `make test-shell` in `kernel/arch/aarch64/`; screenshot in `docs/screenshot-m11.png`). Files are memory-only until a storage driver lands
 - [ ] GUI / window system
-- [ ] Storage drivers, mouse
+- [ ] Storage drivers
 - [ ] x86_64 port
-- [ ] App language: design phase (see `lang/DESIGN.md`)
+- [x] App language prototype (Milestone 12): ParsaLang (working name, `.parsa`) tree-walking interpreter on the host in `lang/` — lexer/parser/evaluator, variables, control flow, functions/closures, arrays, optional type annotations (runtime-checked for now), Persian strings/identifiers/digits + `{expr}` interpolation, line-numbered errors, REPL, examples in `lang/examples/`, `cargo test` green (see `lang/README.md`); declarative UI, static checking/inference, AOT compile, and running on ParsaOS itself are next
 - [ ] First native app written in our language
 
 ## Layout
@@ -36,9 +41,10 @@ and improve it under the terms in `LICENSE`. Derived parts from
 - `kernel/arch/x86_64/` — x86_64 port (planned)
 - `kernel/text/` — RTL shaping/bidi (GPL, derived from justOS; `cargo test` there)
 - `kernel/input/` — keyboard layout data (Persian ISIRI 9147)
-- `lang/` — the application programming language we design together
+- `lang/` — the application programming language: design in `lang/DESIGN.md`, working prototype interpreter + examples in `lang/README.md` / `lang/examples/`
 - `apps/` — native applications
 - `docs/` — architecture and design documents
+- `tools/` — host-side generators (e.g. `gen_font.py` for the glyph atlas)
 
 ## Principles
 

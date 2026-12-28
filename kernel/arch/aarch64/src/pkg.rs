@@ -809,6 +809,8 @@ mod tests {
     use super::*;
     use alloc::vec;
 
+    const DEB_ZST: &[u8] = include_bytes!("../../../../apps/packages/hello-parsa-zst.deb");
+
     /// Build one ustar header+data entry (host-test fixture).
     fn tar_entry(name: &str, data: &[u8], typeflag: u8, mode: u32) -> Vec<u8> {
         let mut b = vec![0u8; 512];

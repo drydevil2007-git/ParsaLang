@@ -77,8 +77,10 @@ mod ramfs;
 mod blk;
 mod gui;
 mod vm;
+mod filetype;
 mod shell;
 mod handlers;
+mod arch_asm;
 
 use exceptions::*;
 use uart::*;
@@ -138,11 +140,8 @@ pub extern "C" fn kernel_main() -> ! {
     let _ = writeln!(uart, "  MIDR_EL1  = {:#018x}", midr());
 
     // Install exception vectors before anything can fault/tick.
-    unsafe {
-        let vbar = &exception_vectors as *const u8 as u64;
-        asm!("msr VBAR_EL1, {}", in(reg) vbar);
-        asm!("isb");
-    }
+    // (Assembly primitives: arch_asm.rs documents each one.)
+    unsafe { arch_asm::install_vbar_el1(&exception_vectors as *const u8 as u64) };
     let _ = writeln!(uart, "  VBAR_EL1 installed");
 
     // MMU on before touching GIC/timer, so device accesses below also
@@ -227,21 +226,23 @@ pub extern "C" fn kernel_main() -> ! {
     // ready. From here this context is the idle task: it is
     // preempted like any other, and its loop below is the input
     // poll safety net between wfi wakeups.
-    unsafe { asm!("msr DAIFClr, #2") };
+    unsafe { arch_asm::irq_unmask() };
     let _ = writeln!(uart, "  IRQs unmasked, desktop running: ticks + shell keys + mouse (wfi)");
 
     loop {
         // IRQ is the fast path; poll after every wakeup (tick, key or
         // mouse) so no input event can ever sit stuck in a used ring.
         // IRQs masked during the poll so the IRQ path cannot re-enter
-        // a half-drained ring or a half-drawn cursor.
-        unsafe { asm!("msr DAIFSet, #2") };
+        // a half-drained ring or a half-drawn cursor. Save/restore
+        // DAIF (instead of an unconditional unmask) so the loop is
+        // also correct if entered already masked.
+        let daif = unsafe { arch_asm::irq_mask_save() };
         input_poll(false);
         input_poll(true);
-        unsafe { asm!("msr DAIFClr, #2") };
+        unsafe { arch_asm::irq_restore(daif) };
         // Repaint the desktop if tick/mouse/shell marked it dirty.
         gui::render_if_dirty();
-        unsafe { asm!("wfi") };
+        arch_asm::wfi();
     }
 }
 
@@ -250,6 +251,6 @@ fn panic(info: &PanicInfo) -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "PANIC: {}", info);
     loop {
-        unsafe { asm!("wfe") };
+        arch_asm::wfe();
     }
 }

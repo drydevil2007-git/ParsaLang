@@ -179,6 +179,14 @@ pub extern "C" fn fault_handler_rust() {
 }
 
 extern "C" { fn timer_stub(); fn fault_stub(); }
+// Interrupt entry stubs — assembly because only asm can save the
+// interrupted registers and `iretq` back. Contract: the CPU has
+// already pushed SS/RSP/RFLAGS/CS/RIP; timer_stub additionally
+// saves exactly the caller-saved registers (rax/rcx/rdx/rsi/rdi/
+// r8-r11) around the Rust handler, which itself preserves the
+// callee-saved ones per the SysV ABI — so the interrupted context
+// survives whole. (No task switching here yet, unlike aarch64's
+// exception-frame switch in kernel/arch/aarch64/src/exceptions.rs.)
 global_asm!(r#"
     .section .text
     .global timer_stub

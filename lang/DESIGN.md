@@ -73,3 +73,26 @@ app Counter {
 The core language (everything except the declarative `app`/`view` UI
 layer) now runs as a host interpreter: see `lang/README.md`. Working
 name "ParsaLang", extension `.parsa` — both for Diti to decide.
+Since M15 it also compiles to `PBC1` bytecode for the in-kernel VM,
+and since M16 interpreter and compiler share one frontend
+(lexer/parser/AST); the compiler rejects constructs outside the
+bytecode subset with positioned errors.
+
+## Future: inline assembly (`asm`) — to decide
+
+Diti wants assembly available too («از زبان اسمبلی هم استفاده کن»).
+Design direction, **not implemented**: an explicit `unsafe asm
+<arch> { ... }` escape hatch with per-architecture blocks
+(`aarch64`, `x86_64`, ...; a portable fallback required when no
+block matches the target), typed operands and declared clobbers,
+available only to apps granted a raw-asm capability (system/driver
+apps) — never in the default sandbox, since it can break the
+memory-safety and capability non-negotiables above. Not in the
+prototype yet because the capability model does not exist, the
+`PBC1` bytecode has no native-code opcode (the kernel VM is
+deliberately memory-safe, no raw pointers/memory opcodes), and the
+host interpreter cannot run target assembly. Needs the capability
+system + native AOT backend + security review first; capability-
+gated intrinsic/syscall builtins are the safer near-term route to
+the same needs. Sketch and rationale: `lang/README.md`, "Future:
+inline assembly".

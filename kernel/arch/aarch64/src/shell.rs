@@ -9,8 +9,10 @@
 //! the screenshot. Commands: help, echo, ls, cat, write, touch, rm,
 //! open (viewer window), windows, terminal (reopen), sync (ParsaFS
 //! snapshot to virtio-blk, m14), parsa (run the embedded ParsaLang
-//! bytecode app, m15), uname, uptime/tick, clear. Persian works end
-//! to end: ISIRI 9147 input (Alt+Shift), shaped RTL output in the
+//! bytecode app, m15), run/file (run a .pbc from ramfs + magic-byte
+//! format detection, m16 part 2), uname, uptime/tick, clear.
+//! Persian works end to end: ISIRI 9147 input (Alt+Shift), shaped
+//! RTL output in the
 //! terminal window.
 //!
 //! Concurrency: the whole key batch (line editing + command
@@ -85,7 +87,9 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  windows          list open windows",
                 "  terminal         reopen terminal window",
                 "  sync             save ramfs to ParsaFS disk",
-                "  parsa            run ParsaLang demo (hello.pbc)",
+                "  parsa [file]     run ParsaLang demo or .pbc file",
+                "  run <file>       run a .pbc program from ramfs",
+                "  file <name>      detect format + compat profile",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -188,10 +192,31 @@ pub(crate) fn shell_exec(cmdline: &str) {
             }
         }
         "parsa" => {
-            if !rest.is_empty() && rest != "hello" && rest != "/app/hello.pbc" {
-                shell_out("parsa: usage: parsa   (runs embedded hello.pbc)");
+            if rest.is_empty() || rest == "hello" {
+                run_pbc("embedded hello.pbc", vm::HELLO_PBC);
             } else {
-                run_parsa_demo();
+                run_file(fs, rest);
+            }
+        }
+        "run" => {
+            if rest.is_empty() {
+                shell_out("usage: run <file.pbc>");
+            } else {
+                run_file(fs, rest);
+            }
+        }
+        "file" => {
+            if rest.is_empty() {
+                shell_out("usage: file <name>");
+            } else if let Some(bytes) = fs.read(rest) {
+                let shown = crate::ramfs::normalize(rest);
+                let d = filetype::detect(&shown, bytes);
+                // Split lines so nothing clips in the 620px terminal.
+                shell_out(&format!("{} ({} bytes)", shown, bytes.len()));
+                shell_out(&format!("  {}", d.format));
+                shell_out(&format!("  profile: {}", d.profile));
+            } else {
+                shell_out(&format!("file: no such file: {}", rest));
             }
         }
         "uname" => shell_out("ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
@@ -210,13 +235,13 @@ pub(crate) fn shell_exec(cmdline: &str) {
     }
 }
 
-/// Milestone 15: run the embedded ParsaLang hello.pbc on the
-/// in-kernel bytecode VM; output to serial as "[parsa] ..." and
-/// into the terminal scrollback.
-fn run_parsa_demo() {
-    let bytes = vm::HELLO_PBC;
-    kprintln!("[parsa] running embedded hello.pbc ({} bytes)", bytes.len());
-    shell_out(&format!("ParsaLang VM: hello.pbc ({} bytes)", bytes.len()));
+/// Run ParsaLang bytecode on the in-kernel VM (milestone 15 for
+/// the embedded demo, milestone 16 part 2 for ramfs files);
+/// output to serial as "[parsa] ..." and into the terminal
+/// scrollback.
+fn run_pbc(name: &str, bytes: &[u8]) {
+    kprintln!("[parsa] running {} ({} bytes)", name, bytes.len());
+    shell_out(&format!("ParsaLang VM: {} ({} bytes)", name, bytes.len()));
     match vm::run(bytes) {
         Ok((output, steps)) => {
             for line in output.lines() {
@@ -229,7 +254,42 @@ fn run_parsa_demo() {
         }
         Err(e) => {
             kprintln!("[parsa] error: {}", e);
-            shell_out(&format!("parsa: error: {}", e));
+            shell_out(&format!("run: {}: {}", name, e));
+        }
+    }
+}
+
+/// `run <file>` / `parsa <file>`: load a program from ramfs and
+/// execute it. PBC1 bytecode (by magic, whatever the name) runs on
+/// the VM. ParsaLang source cannot be compiled in-kernel yet: the
+/// host `parsac` compiler in lang/ is a ~140 KB std-based crate
+/// (lexer/parser/codegen), not a clean no_std port, so say so
+/// honestly instead of pretending. Other formats get a pointer to
+/// `file` for the compat profile that would handle them.
+fn run_file(fs: &crate::ramfs::Ramfs, path: &str) {
+    let shown = crate::ramfs::normalize(path);
+    let Some(bytes) = fs.read(path) else {
+        shell_out(&format!("run: no such file: {}", path));
+        return;
+    };
+    // Copy out of ramfs: VM output goes through shell_out/gui while
+    // we hold no fs borrow, and the copy is tiny (bytecode apps).
+    let bytes = bytes.to_vec();
+    let d = filetype::detect(&shown, &bytes);
+    match d.kind {
+        filetype::Kind::Pbc => run_pbc(&shown, &bytes),
+        filetype::Kind::ParsaSource => {
+            shell_out(&format!("run: {} is ParsaLang source", shown));
+            shell_out("  in-kernel compile not available yet");
+            shell_out("  host: parsac hello.parsa -o hello.pbc, then run the .pbc");
+        }
+        _ if shown.to_ascii_lowercase().ends_with(".pbc") => {
+            shell_out(&format!("run: {}: bad magic (expected PBC1)", shown));
+            shell_out(&format!("  detected: {}", d.format));
+        }
+        _ => {
+            shell_out(&format!("run: {}: not a Parsa program", shown));
+            shell_out(&format!("  {} -> profile: {}", d.format, d.profile));
         }
     }
 }

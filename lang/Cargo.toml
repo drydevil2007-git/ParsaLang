@@ -2,8 +2,11 @@
 name = "parsalang"
 version = "0.1.0"
 edition = "2021"
-description = "ParsaLang (working name) — interpreter + PBC1 bytecode compiler for the ParsaOS app language"
+description = "ParsaLang (working name) — one frontend, interpreter + PBC1 bytecode compiler for the ParsaOS app language"
 license = "GPL-3.0-or-later"
+# `cargo run -- examples/counter.parsa` / bare `cargo run` (REPL) run
+# the interpreter; the compiler is `cargo run --bin parsac -- ...`.
+default-run = "parsalang"
 
 [[bin]]
 name = "parsalang"

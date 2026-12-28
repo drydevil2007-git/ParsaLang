@@ -103,7 +103,7 @@ impl Ramfs {
         );
         self.put(
             "/readme",
-            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa uname uptime clear\n"
+            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa run file uname uptime clear\nTry: run /hello.pbc   file /samples/app.exe\n"
                 .as_bytes(),
         );
         self.put(
@@ -115,7 +115,92 @@ impl Ramfs {
             "/notes/todo.txt",
             "- GUI window manager\n- virtio-blk storage\n- ParsaLang VM\n".as_bytes(),
         );
+        // Milestone 16 (part 2): the ParsaLang sample app as real
+        // files — source text + compiled bytecode (same bytes the
+        // embedded `parsa` demo runs) — so `run /hello.pbc` and
+        // `file /hello.parsa` work on ramfs contents, not only on
+        // the embedded copy.
+        self.put(
+            "/hello.parsa",
+            include_str!("../../../../lang/examples/hello.parsa").as_bytes(),
+        );
+        self.put("/hello.pbc", crate::vm::HELLO_PBC);
+        // Crafted header-only samples for `file` format detection
+        // (filetype.rs). These are NOT runnable programs/packages:
+        // just enough valid header structure for the magic-byte
+        // detector to identify format + compat profile.
+        self.put("/samples/app.elf", &sample_elf());
+        self.put("/samples/app.exe", &sample_pe());
+        self.put("/samples/app.deb", &sample_deb());
+        self.put("/samples/app.tar.gz", &sample_gzip());
+        self.put("/samples/app.tar", &sample_tar());
+        self.put(
+            "/samples/blob.bin",
+            &[0x00, 0x01, 0x02, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x42, 0x13, 0x37],
+        );
     }
+}
+
+/// ELF64 little-endian aarch64 header (64 bytes, header only).
+fn sample_elf() -> Vec<u8> {
+    let mut b = alloc::vec![0u8; 64];
+    b[0..4].copy_from_slice(b"\x7fELF");
+    b[4] = 2; // ELFCLASS64
+    b[5] = 1; // little-endian
+    b[6] = 1; // EI_VERSION
+    b[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    b[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    b[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+    b
+}
+
+/// PE32+ x86-64 console executable header (256 bytes, header only):
+/// MZ stub, e_lfanew = 0x80, "PE\0\0", COFF header, PE32+ optional
+/// header magic + console subsystem.
+fn sample_pe() -> Vec<u8> {
+    let mut b = alloc::vec![0u8; 256];
+    b[0..2].copy_from_slice(b"MZ");
+    b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes()); // e_lfanew
+    b[0x80..0x84].copy_from_slice(b"PE\0\0");
+    b[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes()); // x86-64
+    b[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+    b[0x94..0x96].copy_from_slice(&240u16.to_le_bytes()); // opt header size
+    b[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+    b[0x98 + 68..0x98 + 70].copy_from_slice(&3u16.to_le_bytes()); // console
+    b
+}
+
+/// Debian package header: ar archive whose first member is
+/// `debian-binary` containing "2.0\n" (header only, no payload).
+fn sample_deb() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"!<arch>\n");
+    // 60-byte ar member header: name/mtime/uid/gid/mode/size/magic.
+    b.extend_from_slice(b"debian-binary/  ");
+    b.extend_from_slice(b"0           ");
+    b.extend_from_slice(b"0     ");
+    b.extend_from_slice(b"0     ");
+    b.extend_from_slice(b"100644  ");
+    b.extend_from_slice(b"4         ");
+    b.extend_from_slice(b"`\n");
+    b.extend_from_slice(b"2.0\n");
+    b
+}
+
+/// Gzip header + zero trailer (18 bytes, header only sample).
+fn sample_gzip() -> Vec<u8> {
+    let mut b = alloc::vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x03];
+    b.extend_from_slice(&[0u8; 8]); // CRC32 + ISIZE (sample zeros)
+    b
+}
+
+/// One 512-byte ustar header block for "hello.txt" (header only).
+fn sample_tar() -> Vec<u8> {
+    let mut b = alloc::vec![0u8; 512];
+    b[0..9].copy_from_slice(b"hello.txt");
+    b[257..263].copy_from_slice(b"ustar\0");
+    b[263..265].copy_from_slice(b"00");
+    b
 }
 
 /// Normalize a path: leading `/`, no `//`, no trailing `/` (except root).
@@ -156,7 +241,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/fa.txt /notes/todo.txt)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {

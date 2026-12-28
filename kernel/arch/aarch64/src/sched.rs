@@ -17,6 +17,14 @@ use crate::*;
 //   remembering its frame pointer, restoring is eret-ing from it.
 //   Callee-saved registers, x30, sp (frame base + 800) and the
 //   interrupted PC/flags (ELR/SPSR) are therefore all preserved.
+//   That frame save/restore IS the context switch, and it is
+//   assembly (SAVE_REGS/RESTORE_REGS in exceptions.rs) because only
+//   asm can build the frame, swap sp and `eret`. There is
+//   deliberately no separate callee-saved-only `context_switch()`
+//   function: preemption can strike at any instruction, so a
+//   cooperative-style switch saving just x19-x28/x30/sp would not
+//   preserve the interrupted task. The remaining per-switch asm
+//   (SP_EL0/TTBR0 swap) lives in arch_asm.rs.
 // - Cooperative yield on top: sched_yield() raises SGI 0 on this CPU;
 //   the IRQ handler treats it as an immediate reschedule. Task C
 //   yields every 5th iteration; A and B never yield, so their
@@ -102,7 +110,7 @@ extern "C" fn task_exit() -> ! {
     kprintln!("[sched] task returned from its entry, parking it");
     loop {
         sched_yield();
-        unsafe { asm!("wfi") };
+        arch_asm::wfi();
     }
 }
 
@@ -260,7 +268,7 @@ pub(crate) fn schedule(frame_sp: u64) -> u64 {
                         t.name
                     );
                     loop {
-                        asm!("wfe");
+                        arch_asm::wfe();
                     }
                 }
             }
@@ -296,17 +304,13 @@ pub(crate) fn schedule(frame_sp: u64) -> u64 {
 /// identity-map the kernel (AP=00 blocks): the IRQ/sync handler code
 /// and stacks stay mapped across the swap. IRQs are masked here.
 pub(crate) unsafe fn switch_el0_context(cur: usize, next: usize) {
+    // The register/TLB instructions themselves (and why they must
+    // stay in that order) are documented in arch_asm.rs.
     let tasks = &raw mut TASKS;
-    let sp_el0: u64;
-    asm!("mrs {}, SP_EL0", out(reg) sp_el0);
-    (*tasks)[cur].sp_el0 = sp_el0;
-    asm!("msr SP_EL0, {}", in(reg) (*tasks)[next].sp_el0);
+    (*tasks)[cur].sp_el0 = arch_asm::read_sp_el0();
+    arch_asm::write_sp_el0((*tasks)[next].sp_el0);
     if (*tasks)[next].ttbr0 != (*tasks)[cur].ttbr0 {
-        asm!("msr TTBR0_EL1, {}", in(reg) (*tasks)[next].ttbr0);
-        asm!("dsb sy");
-        asm!("tlbi vmalle1is");
-        asm!("dsb sy");
-        asm!("isb");
+        arch_asm::switch_ttbr0((*tasks)[next].ttbr0);
     }
 }
 

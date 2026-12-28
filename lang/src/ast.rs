@@ -1,5 +1,8 @@
-//! Abstract syntax tree. Every node carries the 1-based line/column where it
-//! started so runtime errors can point at the source.
+//! Abstract syntax tree — the one AST both engines consume: the
+//! tree-walking interpreter evaluates all of it, the PBC1 compiler
+//! (`pbc::compiler`) compiles the subset the bytecode VM supports and
+//! rejects the rest with a positioned error. Every node carries the
+//! 1-based line/column where it started so errors can point at the source.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeAnn {

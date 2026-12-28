@@ -5,8 +5,10 @@
 //! light border, top sheen), black/white accent with colour only
 //! for state and app icons, large outer corner radius (26) with
 //! small inner corners, orange close control, and a floating
-//! dynamic dock bar at the bottom. Design tokens borrowed with
-//! attribution in NOTICE.md; rendering code is ParsaOS's own.
+//! dynamic dock bar at the bottom. The dock can restore or minimize its
+//! windows; that interaction follows justOS's desktop model. Design tokens
+//! and inspiration are attributed in NOTICE.md; rendering code is ParsaOS's
+//! own.
 //!
 //! The compositor draws into a second 1280x720 XRGB8888 backbuffer
 //! (900 frames from the frame allocator) and flushes it to the ramfb
@@ -442,6 +444,13 @@ struct Window {
 }
 
 impl Window {
+    fn minimize_hit(&self, x: i32, y: i32) -> bool {
+        x >= self.x + self.w - 72
+            && x < self.x + self.w - 40
+            && y >= self.y + 2
+            && y < self.y + TITLE_H - 2
+    }
+
     fn close_hit(&self, x: i32, y: i32) -> bool {
         x >= self.x + self.w - 34
             && x < self.x + self.w - 4
@@ -1126,7 +1135,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     if focused {
         scr_rframe(win.x, win.y, win.w, win.h, WIN_RAD, 0xFFFFFF, 56);
     }
-    // Titlebar: app icon chip + title left, orange close right.
+    // Titlebar: app icon chip + title left, minimize and close right.
     let (chip, glyph) = match win.kind {
         WinKind::Terminal => (0x1C1C22, ">"),
         WinKind::Viewer => (0x0A84FF, "F"),
@@ -1136,7 +1145,14 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     let gw = text_width(glyph);
     scr_text(win.x + 16 + (28 - gw) / 2, win.y + 32,
              if win.kind == WinKind::Terminal { SUCCESS } else { TEXT }, glyph);
+    set_clip(win.x + 56, win.y + 8, win.x + win.w - 82, win.y + TITLE_H - 4);
     scr_text(win.x + 56, win.y + 32, if focused { TEXT } else { MUTED }, &win.title);
+    reset_clip();
+    let mcx = win.x + win.w - 58;
+    let mcy = win.y + TITLE_H / 2;
+    let min_hover = (st.cursor_x - mcx).abs() <= 14 && (st.cursor_y - mcy).abs() <= 14;
+    scr_circle(mcx, mcy, if min_hover { 13 } else { 12 }, 0x565660, 255);
+    scr_rect(mcx - 5, mcy - 1, 10, 2, TEXT);
     // Close: orange circle with x (justOS CTL_CLOSE), hit area unchanged.
     let ccx = win.x + win.w - 24;
     let ccy = win.y + TITLE_H / 2;
@@ -1287,11 +1303,12 @@ fn on_mouse_down(st: &mut GuiState) {
         mark_dirty();
         return;
     };
-    let (name, close, titlebar, off_x, off_y) = {
+    let (name, close, minimize, titlebar, off_x, off_y) = {
         let w = st.find(id).unwrap();
         (
             w.kind.name(),
             w.close_hit(x, y),
+            w.minimize_hit(x, y),
             w.titlebar(x, y),
             x - w.x,
             y - w.y,
@@ -1303,6 +1320,15 @@ fn on_mouse_down(st: &mut GuiState) {
         }
         st.drag = None;
         serial_line("[gui]", &format!("close {} (id {})", name, id));
+        mark_dirty();
+        return;
+    }
+    if minimize {
+        if let Some(win) = st.find_mut(id) {
+            win.minimized = true;
+        }
+        st.drag = None;
+        serial_line("[gui]", &format!("minimize {} (id {})", name, id));
         mark_dirty();
         return;
     }

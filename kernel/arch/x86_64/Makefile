@@ -1,4 +1,6 @@
 .PHONY: build run test test-desktop clean
+export PATH := $(HOME)/.cargo/bin:$(PATH)
+
 build:
 	cargo build --release
 run: build

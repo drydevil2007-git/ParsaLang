@@ -12,12 +12,12 @@ shows the post-clear terminal with shaped Persian and a prompt.
 Expected serial evidence (shell mirrors every line as [shell] ...):
   [shell] ParsaOS shell ready (ramfs at /, type 'help')
   [shell] parsa> help        + command list
-  [shell] hello-parsa-xz.deb  hello-parsa-zst.deb  hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt
+  [shell] hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt
   [shell] سلام، به پارسا خوش آمدید
   [layout: FA] ... [shell] parsa> echo سلام ... [layout: EN]
   [shell] wrote /notes/hello.txt (8 bytes)
   [shell] hi-parsa
-  [shell] ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm
+  [shell] ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm
 Screenshot: ~/workspace/your_files/parsaos-m11.png (the historical
 docs/screenshot-m11.png is kept as-is). Exits non-zero on failure.
 """
@@ -118,11 +118,11 @@ def main():
         log = f.read()
     print(log, end="")
     checks = [
-        "ramfs: 17 files seeded",
+        "ramfs: 15 files seeded",
         "[shell] ParsaOS shell ready",
         "[shell] parsa> help",
         "[shell]   ls [dir]         list ramfs files",
-        "[shell] hello-parsa-xz.deb  hello-parsa-zst.deb  hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt",
+        "[shell] hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt",
         "[shell] سلام، به پارسا خوش آمدید",
         "[layout: FA]",
         "[shell] parsa> echo سلام",
@@ -131,7 +131,7 @@ def main():
         "[shell] wrote /notes/hello.txt (8 bytes)",
         "[shell] fa.txt  hello.txt  todo.txt",
         "[shell] hi-parsa",
-        "[shell] ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm",
+        "[shell] ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm",
         "[shell] up ",
         "[shell] parsa> clear",
         "tick ",  # timer/scheduler still alive alongside shell

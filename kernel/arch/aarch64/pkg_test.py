@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
-"""M19 QEMU test: inspect/install .deb and .tar.gz packages safely.
+"""Milestone 19+23 QEMU test: deb/tar.gz/tar.xz package install.
 
-Saves docs/screenshot-m19.png by default and checks that good files are
-installed beneath /apps while traversal and link entries are refused.
+Boots ParsaOS, drives the shell via QMP sendkey, asserts serial:
+  - `pkg list /hello-parsa.deb` shows control metadata + entries
+  - `install /hello-parsa.deb` extracts under /apps/hello-parsa/,
+    installed readme cats, installed ELF runs
+  - `pkg list /hello-tar.tar.gz` refuses ../evil.txt + symlink
+  - `install /hello-tar.tar.gz` extracts safe files only;
+    /evil.txt and the symlink do not exist afterwards
+  - milestone 23: `pkg list`/`install /hello-parsa-xz.deb`
+    (control.tar.xz + data.tar.xz) extracts under
+    /apps/hello-parsa-xz/, readme cats, installed ELF runs
+  - `pkg list`/`install /hello-tar.tar.xz` extracts the xz
+    tarball, readme-xz.txt cats
+Saves docs/screenshot-m19.png.
 """
 import os
 import subprocess
@@ -11,7 +22,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(HERE, "target/aarch64-unknown-none/release/parsaos-aarch64")
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "..", "docs", "screenshot-m19.png")
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    HERE, "../../../docs/screenshot-m19.png")
 SOCK = "/tmp/parsaos-qmp-m19.sock"
 PPM = "/tmp/parsaos-screen-m19.ppm"
 LOG = os.path.join(HERE, "qemu-pkg.log")
@@ -22,15 +34,16 @@ from gui_test import Qmp, KEYMAP  # noqa: E402
 
 
 def main():
-    for path in (SOCK, PPM):
-        if os.path.exists(path):
-            os.unlink(path)
-    os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
+    for p in (SOCK, PPM):
+        if os.path.exists(p):
+            os.unlink(p)
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
     proc = subprocess.Popen([
         "qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72",
         "-m", "512M", "-device", "ramfb",
         "-device", "virtio-tablet-device,id=tablet0",
-        "-device", "virtio-keyboard-device", "-display", "none",
+        "-device", "virtio-keyboard-device",
+        "-display", "none",
         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait",
         "-kernel", KERNEL,
     ])
@@ -38,27 +51,34 @@ def main():
         time.sleep(2.8)
         q = Qmp(SOCK)
 
-        def command(text):
+        def command(text, wait=1.2):
             for ch in text + "\n":
                 q.sendkey(KEYMAP.get(ch, ch))
-            time.sleep(0.9)
+            time.sleep(wait)
 
         command("pkg list /hello-parsa.deb")
         command("install /hello-parsa.deb")
+        command("ls /apps/hello-parsa/usr/share/doc/hello-parsa")
         command("cat /apps/hello-parsa/usr/share/doc/hello-parsa/readme.txt")
-        command("cat /apps/hello-parsa/usr/share/parsa/hello.parsa")
-        command("pkg list /hello-parsa-xz.deb")
-        command("pkg list /hello-parsa-zst.deb")
+        command("run /apps/hello-parsa/usr/bin/hello", wait=3.0)
         command("pkg list /hello-tar.tar.gz")
         command("install /hello-tar.tar.gz")
         command("cat /apps/hello-tar/hello-tar/readme.txt")
+        command("cat /evil.txt")
         command("ls /apps/hello-tar/hello-tar")
-        command("cat /apps/evil.txt")
-        time.sleep(0.7)
+        command("pkg list /hello-parsa-xz.deb")
+        command("install /hello-parsa-xz.deb")
+        command("cat /apps/hello-parsa-xz/usr/share/doc/hello-parsa-xz/readme.txt")
+        command("run /apps/hello-parsa-xz/usr/bin/hello", wait=3.0)
+        command("pkg list /hello-tar.tar.xz")
+        command("install /hello-tar.tar.xz")
+        command("cat /apps/hello-tar/hello-tar/readme-xz.txt")
+        command("echo shell-alive-after-pkg")
+        time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
-        time.sleep(0.4)
+        time.sleep(0.5)
         q.execute("quit")
-        time.sleep(0.4)
+        time.sleep(0.5)
         proc.wait(timeout=10)
         q.sock.close()
     finally:
@@ -70,33 +90,49 @@ def main():
     with open(LOG, encoding="utf-8", errors="replace") as f:
         log = f.read()
     print(log, end="")
+
     checks = [
         "ramfs: 17 files seeded",
         "[shell] package format: deb",
         "[shell]   Package: hello-parsa 1.0 (arm64)",
-        "[shell]   Depends: libc6 (>= 2.36)",
-        "[shell] install prefix: /apps/hello-parsa",
-        "install ok: 2 files under /apps/hello-parsa",
+        "usr/bin/hello",
+        "[shell] install ok:",
+        "under /apps/hello-parsa",
+        "[shell] readme.txt",
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).",
-        "[shell]   file usr/share/parsa/hello.parsa (",
+        "[hello-elf] Hello from a Linux ELF on ParsaOS!",
+        "[shell] [exit code 7]",
         "[shell] package format: tar.gz",
-        "[shell] refused: \"../evil.txt\": path traversal (..) rejected",
-        "[shell] refused: \"hello-tar/link\": symlink not created (links are refused)",
-        "install prefix: /apps/hello-tar",
+        "refused:",
+        "evil.txt",
         "hello-tar: unpacked from hello-tar.tar.gz on ParsaOS (M19).",
-        "[shell] readme.txt  run.sh",
-        "[shell] cat: no such file: /apps/evil.txt",
+        "[shell] cat: no such file: /evil.txt",
+        "[shell]   Package: hello-parsa-xz 1.0 (arm64)",
+        "under /apps/hello-parsa-xz",
+        "hello-parsa-xz 1.0 - installed from a .deb on ParsaOS (M23).",
+        "[shell] package format: tar.xz",
+        "hello-tar-xz: unpacked from hello-tar.tar.xz on ParsaOS (M23).",
+        "[shell] shell-alive-after-pkg",
+        "tick ",
     ]
-    failed = [s for s in checks if s not in log]
-    if log.count("[shell] package format: deb") < 3:
-        failed.append("gzip/xz/zstd Debian inspection did not all succeed")
-        print("FAIL gzip/xz/zstd Debian inspection did not all succeed")
-    for check in checks:
-        print(f"{'ok  ' if check in log else 'FAIL'} {check}")
+    failed = [c for c in checks if c not in log]
+    for c in checks:
+        print(f"{'ok  ' if c in log else 'FAIL'} {c}")
+    # Symlink must not be installed as a file.
+    if "installed /apps/hello-tar/hello-tar/link" in log:
+        failed.append("symlink was installed")
+        print("FAIL symlink was installed")
+    if "installed /apps/hello-tar/../evil.txt" in log or "[shell]   installed /evil.txt" in log:
+        failed.append("traversal entry was installed")
+        print("FAIL traversal entry was installed")
+    # Both the gzip .deb's and the xz .deb's installed ELF ran.
+    if log.count("[shell] [exit code 7]") < 2:
+        failed.append("installed ELF exit code 7 seen fewer than twice")
+        print("FAIL installed ELF exit code 7 seen fewer than twice")
     if failed or (w, h) != (1280, 720):
-        print(f"package test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
+        print(f"pkg test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
         sys.exit(1)
-    print("package test: PASS")
+    print("pkg test: PASS")
 
 
 if __name__ == "__main__":

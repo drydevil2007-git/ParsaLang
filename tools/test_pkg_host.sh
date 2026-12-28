@@ -1,6 +1,11 @@
 #!/bin/sh
-# Host tests for the milestone-19 package code. This wraps the exact
-# kernel sources in a tiny std crate and runs their cfg(test) suites.
+# Host tests for the package code (inflate.rs + xz.rs + pkg.rs,
+# milestones 19 and 23). All three modules are pure alloc-only
+# logic with #[cfg(test)] suites; this wraps them in a tiny std
+# crate by path inclusion and runs rustc --test, so the exact
+# kernel sources are tested (stored/fixed/dynamic DEFLATE, gzip
+# CRC, XZ/LZMA2 checks/resets/corruption, tar traversal/link
+# rejection, .deb control parsing incl. xz members).
 set -eu
 cd "$(dirname "$0")/.."
 TMP="$(mktemp -d)"
@@ -9,31 +14,12 @@ cat > "$TMP/host_test.rs" <<EOF
 extern crate alloc;
 #[path = "$PWD/kernel/arch/aarch64/src/inflate.rs"]
 mod inflate;
-mod ramfs {
-    use alloc::collections::BTreeMap;
-    use alloc::string::String;
-    use alloc::vec::Vec;
-    pub struct Ramfs { files: BTreeMap<String, Vec<u8>> }
-    impl Ramfs {
-        pub fn new() -> Self { Self { files: BTreeMap::new() } }
-        pub fn read(&self, path: &str) -> Option<&[u8]> { self.files.get(path).map(|v| v.as_slice()) }
-        pub fn put(&mut self, path: &str, data: &[u8]) { self.files.insert(path.into(), data.to_vec()); }
-        pub fn paths(&self) -> Vec<String> { self.files.keys().cloned().collect() }
-    }
-}
+#[path = "$PWD/kernel/arch/aarch64/src/xz.rs"]
+mod xz;
 #[path = "$PWD/kernel/arch/aarch64/src/pkg.rs"]
 mod pkg;
-EOF
-cat > "$TMP/Cargo.toml" <<EOF
-[package]
-name = "parsaos-pkg-host-test"
-version = "0.0.0"
-edition = "2021"
-[lib]
-path = "host_test.rs"
-[dependencies]
-lzma-rust2 = { version = "0.27", default-features = false, features = ["xz"] }
-zstd-codec = { version = "0.11", default-features = false }
+fn main() {}
 EOF
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --manifest-path "$TMP/Cargo.toml" --release
+rustc --edition 2021 --test -O -o "$TMP/host_test" "$TMP/host_test.rs"
+"$TMP/host_test"

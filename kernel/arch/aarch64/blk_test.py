@@ -5,7 +5,7 @@ Creates a fresh 1 MiB raw disk image, boots ParsaOS with
 `-device virtio-blk-device,drive=hd0 -drive if=none,file=...,format=raw,id=hd0`
 and verifies:
   boot 1: driver detects 2048 sectors, sector read/write self-test PASS,
-          seeded ramfs (15 files), shell `write /notes/persist.txt ...` +
+          seeded ramfs (17 files), shell `write /notes/persist.txt ...` +
           `sync` writes a ParsaFS1 snapshot (5 files) and flushes;
   disk:   raw image starts with magic "PARSAFS1";
   boot 2: same disk image, kernel loads 5 files from ParsaFS before the
@@ -114,13 +114,13 @@ def main():
         "blk: virtio-blk at",
         "2048 sectors = 1024 KiB",
         "blk: sector read/write self-test: PASS",
-        "pfs: no ParsaFS snapshot on disk yet, using seeded ramfs (15 files)",
+        "pfs: no ParsaFS snapshot on disk yet, using seeded ramfs (17 files)",
         "[shell] wrote /notes/persist.txt (20 bytes)",
-        "[shell] synced 14 files (",
+        "[shell] synced 18 files (",
         "[shell] saved-across-reboots",
     ]
     checks2 = [
-        "pfs: loaded 14 files (",
+        "pfs: loaded 18 files (",
         "[shell] parsa> cat /notes/persist.txt",
         "[shell] saved-across-reboots",
         "[shell] fa.txt  persist.txt  todo.txt",
@@ -129,7 +129,7 @@ def main():
     checks3 = [
         "blk: virtio-blk at",
         "modern, 2048 sectors = 1024 KiB",
-        "pfs: loaded 14 files (",
+        "pfs: loaded 18 files (",
         "[shell] saved-across-reboots",
     ]
     failed = []

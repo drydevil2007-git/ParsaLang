@@ -708,7 +708,7 @@ fn linux_write(fd: u64, ptr: u64, len: u64) -> i64 {
         if !copy_from_user(&mut chunk[..n], ptr + done) {
             return if done > 0 { done as i64 } else { EFAULT };
         }
-        let mut uart = Uart;
+        let uart = Uart;
         for &b in &chunk[..n] {
             if b == b'\n' {
                 uart.putc(b'\r');

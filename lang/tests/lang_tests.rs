@@ -54,8 +54,13 @@ fn booleans_comparisons_if_else() {
 let x = 5
 if x > 3 && false { print("no") }
 "#;
-    // `&&` is intentionally not in the subset; make sure it's rejected.
-    assert!(compile(src).is_err());
+    assert_eq!(run(src), "");
+    assert_eq!(
+        run("print(true && false, true || false, false or true, true and not false)"),
+        "false true true true\n"
+    );
+    let short_circuit = "let calls = 0\nfn tick() { calls = calls + 1; return true }\nprint(false && tick(), true || tick(), calls)";
+    assert_eq!(run(short_circuit), "false true 0\n");
     let out = run("let x = 5\nif x > 3 { print(\"big\") } else { print(\"small\") }\nif x != 5 { print(\"ne\") } else { print(\"eq\") }\nif !(x <= 5) { print(\"bad\") } else { print(\"le\") }\n");
     assert_eq!(out, "big\neq\nle\n");
 }

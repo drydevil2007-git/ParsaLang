@@ -227,114 +227,9 @@ pub(crate) fn fb_text(x: usize, y: usize, scale: usize, rgb: u32, s: &str) {
     }
 }
 
-// ---------------------------------------------------------------------
-// Shaped text rendering — milestone 7.
-//
-// Logical text goes through the vendored RTL engine (rtl::line:
-// presentation-form shaping + bidi visual ordering, ZWNJ/ZWJ handled
-// there), then each visual glyph is alpha-blended from the atlas in
-// font_fa.rs at the font's own advance width, so joining strokes
-// meet. Latin and Persian share one baseline, so mixed lines render
-// sensibly. Vowel marks (zero advance) are centred over the glyph
-// before them. Needs the heap (rtl::line allocates), so this is for
-// after heap_init; the boot title below still uses the hand-drawn
-// glyphs because the framebuffer is drawn before the heap exists.
-
-pub(crate) fn fb_get_pixel(x: usize, y: usize) -> u32 {
-    let base = FB_ADDR.load(Ordering::Relaxed) as usize;
-    if base == 0 || x >= FB_WIDTH || y >= FB_HEIGHT {
-        return 0;
-    }
-    unsafe { read_volatile((base + y * FB_STRIDE + x * 4) as *const u32) }
-}
-
-/// Alpha-blend one atlas glyph with its pen origin at (pen_x, baseline).
-pub(crate) fn fb_blit_glyph(g: &font_fa::Glyph, pen_x: i32, baseline: i32, rgb: u32) {
-    for row in 0..g.h as usize {
-        let y = baseline + g.y_off as i32 + row as i32;
-        if y < 0 || y >= FB_HEIGHT as i32 {
-            continue;
-        }
-        for col in 0..g.w as usize {
-            let a = font_fa::alpha(g, col, row) as u32;
-            if a == 0 {
-                continue;
-            }
-            let x = pen_x + g.x_off as i32 + col as i32;
-            if x < 0 || x >= FB_WIDTH as i32 {
-                continue;
-            }
-            let (x, y) = (x as usize, y as usize);
-            if a == 15 {
-                fb_pixel(x, y, rgb);
-            } else {
-                let bg = fb_get_pixel(x, y);
-                let blend = |fg: u32, bg: u32| (fg * a + bg * (15 - a)) / 15;
-                let out = (blend((rgb >> 16) & 0xFF, (bg >> 16) & 0xFF) << 16)
-                    | (blend((rgb >> 8) & 0xFF, (bg >> 8) & 0xFF) << 8)
-                    | blend(rgb & 0xFF, bg & 0xFF);
-                fb_pixel(x, y, out);
-            }
-        }
-    }
-}
-
-/// Draw one line of logical text, shaped + bidi-ordered, between
-/// `left` and `right` on `baseline`. Right-aligned when the line
-/// starts RTL, or when `prefer_rtl` (FA layout) and nothing in the
-/// line is strongly LTR yet. Overlong lines are shifted so the
-/// logical end stays visible. Returns the cursor x for the logical
-/// end of the line (the last-typed character's visual position:
-/// left of it if it is RTL, right of it if LTR).
-pub(crate) fn fb_text_shaped(
-    left: i32,
-    right: i32,
-    baseline: i32,
-    rgb: u32,
-    s: &str,
-    prefer_rtl: bool,
-) -> i32 {
-    let seen = rtl::line(s);
-    let glyph_of = |c: char| font_fa::glyph(c).or_else(|| font_fa::glyph('?'));
-    let width: i32 = seen
-        .iter()
-        .map(|v| glyph_of(v.ch).map_or(0, |g| g.advance as i32))
-        .sum();
-    let right_aligned =
-        rtl::starts_rtl(s) || (prefer_rtl && !s.chars().any(|c| c.is_ascii_alphabetic()));
-    let start = if right_aligned {
-        // Logical end is on the left; keep it visible on overflow.
-        core::cmp::max(left, right - width)
-    } else {
-        // Logical end is on the right; keep it visible on overflow.
-        core::cmp::min(left, right - width)
-    };
-    let mut pen = start;
-    let mut prev: Option<(i32, i32)> = None; // (pen, advance) of last base glyph
-    // Cursor: visual position of the logically last character
-    // (greatest byte offset in the logical string).
-    let mut cursor_x = if right_aligned { start - 6 } else { start + 3 };
-    let mut cursor_at: Option<usize> = None;
-    for v in &seen {
-        let Some(g) = glyph_of(v.ch) else { continue };
-        if rtl::mark(v.ch) {
-            // Zero-advance vowel mark: centre it over the previous glyph.
-            if let Some((prev_pen, prev_adv)) = prev {
-                let mx = prev_pen + (prev_adv - g.w as i32) / 2 - g.x_off as i32;
-                fb_blit_glyph(g, mx, baseline, rgb);
-            }
-            continue;
-        }
-        fb_blit_glyph(g, pen, baseline, rgb);
-        if cursor_at.is_none_or(|at| v.at >= at) {
-            cursor_at = Some(v.at);
-            cursor_x = if v.rtl { pen - 6 } else { pen + g.advance as i32 + 3 };
-        }
-        prev = Some((pen, g.advance as i32));
-        pen += g.advance as i32;
-    }
-    cursor_x
-}
+// Shaped text rendering (milestone 7) moved into gui.rs with the
+// milestone-13 compositor: it now draws into the GUI backbuffer
+// (draw_text_shaped there, same RTL semantics, atlas scaled 2/3).
 
 // Persian «پارسا» in correct joined presentation forms, hand-drawn
 // 16x16 glyphs placed right-to-left: پ initial, ا final, ر isolated
@@ -381,47 +276,6 @@ pub(crate) fn fb_persian_parsa(x_right: usize, y: usize, scale: usize, rgb: u32)
     }
 }
 
-/// Small tick counter in the status bar, updated from the IRQ handler.
-pub(crate) fn fb_draw_tick(n: u64) {
-    if FB_ADDR.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    // The cursor may sit in the status bar; lift it so its saved
-    // background cannot go stale, put it back afterwards (m8).
-    cursor_hide();
-    // Status bar is the bottom 44px; clear the counter area and redraw.
-    fb_rect(24, FB_HEIGHT - 36, 260, 28, 0x0B1D33);
-    let mut buf = [0u8; 24];
-    let mut len = 0;
-    for b in b"tick " {
-        buf[len] = *b;
-        len += 1;
-    }
-    // decimal n
-    let mut digits = [0u8; 20];
-    let mut d = 0;
-    let mut v = n;
-    if v == 0 {
-        digits[d] = b'0';
-        d += 1;
-    }
-    while v > 0 {
-        digits[d] = b'0' + (v % 10) as u8;
-        d += 1;
-        v /= 10;
-    }
-    while d > 0 {
-        d -= 1;
-        buf[len] = digits[d];
-        len += 1;
-    }
-    if let Ok(s) = core::str::from_utf8(&buf[..len]) {
-        fb_text(28, FB_HEIGHT - 32, 3, 0x7FD4FF, s);
-    }
-    cache_clean(FB_ADDR.load(Ordering::Relaxed) as usize + (FB_HEIGHT - 44) * FB_STRIDE, 44 * FB_STRIDE);
-    cursor_show();
-}
-
 /// Allocate + draw the framebuffer, then program ramfb. Returns false
 /// (with UART reason) if fw_cfg/ramfb is unavailable (e.g. QEMU run
 /// without -device ramfb); the kernel keeps running on UART alone.
@@ -459,27 +313,24 @@ pub(crate) fn framebuffer_init(uart: &mut Uart) -> bool {
             fb_pixel(x, y, rgb);
         }
     }
-    // Header panel + accent bar (milestone 11: shrunk from the old
-    // 430px title panel so the shell terminal below gets 420px;
-    // the m8 button moved up into the header, right side).
+    // Boot splash header panel. The milestone-13 GUI desktop
+    // replaces this whole screen once heap/input/blk are up; the
+    // splash is what shows during early boot (and if the GUI
+    // backbuffer cannot be allocated).
     fb_rect(60, 36, FB_WIDTH - 120, 188, 0x0E2A47);
     fb_rect(60, 36, FB_WIDTH - 120, 8, 0x2EC4B6);
     fb_rect(60, 220, FB_WIDTH - 120, 4, 0x2EC4B6);
     // Title, subtitle, Persian word, info lines.
     fb_text(100, 56, 7, 0xFFFFFF, "ParsaOS");
-    fb_text(104, 140, 3, 0x7FD4FF, "milestone 11: ramfs + shell");
+    fb_text(104, 140, 3, 0x7FD4FF, "milestones 13-15: gui + blk + parsavm");
     fb_persian_parsa(FB_WIDTH - 100, 52, 3, 0xFFD166);
     fb_text(104, 182, 2, 0xD7E8F5, "ARM64 - QEMU virt - 1280x720");
-    // Terminal panel (drawn properly by fb_draw_shell once the heap
-    // and shell state exist; blank panel here so no gradient shows).
+    // Blank panel below the header (the GUI desktop draws over it).
     fb_rect(60, 240, FB_WIDTH - 120, 420, 0x081A2E);
     fb_rect(60, 240, FB_WIDTH - 120, 4, 0xFFD166);
-    // Clickable counter button (milestone 8), right of the info lines.
-    draw_button_inner();
     // Status bar.
     fb_rect(0, FB_HEIGHT - 44, FB_WIDTH, 44, 0x0B1D33);
     fb_rect(0, FB_HEIGHT - 44, FB_WIDTH, 3, 0x2EC4B6);
-    fb_draw_tick(0);
 
     cache_clean(base, FB_STRIDE * FB_HEIGHT);
 

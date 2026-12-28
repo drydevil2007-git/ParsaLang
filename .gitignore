@@ -1,3 +1,4 @@
 target/
 qemu*.log
 __pycache__/
+parsaos.img

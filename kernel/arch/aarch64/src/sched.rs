@@ -37,8 +37,8 @@ use crate::*;
 //   resource is only ever touched with IRQs masked, so a holder can
 //   never be preempted while holding it and no other task or IRQ
 //   handler can contend: heap lock (m5, masks IRQs), UART line
-//   printing (kprintln!, masks IRQs), framebuffer drawing (IRQ
-//   handler, idle poll and task C's status draw all mask IRQs),
+//   printing (kprintln!, masks IRQs), framebuffer/GUI state (IRQ
+//   mouse handling, shell batch and compositor all mask IRQs),
 //   scheduler tables (only touched in IRQ handler / before unmask),
 //   input rings (IRQ handler + idle poll with IRQs masked). The
 //   price: a quantum can be delayed by the longest IRQ-masked
@@ -352,57 +352,6 @@ pub(crate) fn sched_current_name() -> &'static str {
     }
 }
 
-/// Status-bar readout drawn by task C (middle of the bar; tick is
-/// left, pointer coords right): "tasks A=n B=n C=n sw=n".
-/// IRQs masked for the draw, cursor lifted/restored — same protocol
-/// as fb_draw_tick, so it cannot race the IRQ handler's redraws.
-pub(crate) fn draw_sched_status() {
-    if FB_ADDR.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    let daif: u64;
-    unsafe {
-        asm!("mrs {}, DAIF", out(reg) daif);
-        asm!("msr DAIFSet, #2");
-    }
-    cursor_hide();
-    fb_rect(320, FB_HEIGHT - 36, 620, 28, 0x0B1D33);
-    let mut buf = [0u8; 64];
-    let mut w = SliceWriter { buf: &mut buf, len: 0 };
-    let _ = write!(
-        w,
-        "tasks A={} B={} C={} sw={}",
-        TASK_COUNTERS[0].load(Ordering::Relaxed),
-        TASK_COUNTERS[1].load(Ordering::Relaxed),
-        TASK_COUNTERS[2].load(Ordering::Relaxed),
-        SCHED_SWITCHES.load(Ordering::Relaxed)
-    );
-    let len = w.len;
-    if let Ok(s) = core::str::from_utf8(&buf[..len]) {
-        fb_text(328, FB_HEIGHT - 32, 2, 0xFFD166, s);
-    }
-    cache_clean(
-        FB_ADDR.load(Ordering::Relaxed) as usize + (FB_HEIGHT - 44) * FB_STRIDE,
-        44 * FB_STRIDE,
-    );
-    cursor_show();
-    unsafe { asm!("msr DAIF, {}", in(reg) daif) };
-}
-
-pub(crate) struct SliceWriter<'a> {
-    buf: &'a mut [u8],
-    len: usize,
-}
-
-impl Write for SliceWriter<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let n = s.len().min(self.buf.len() - self.len);
-        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
-        Ok(())
-    }
-}
-
 /// Worker body shared by A/B/C. `counter`, `checksum` and `work` are
 /// locals on the task's own stack: their monotonic growth across
 /// interleaved lines is the visible proof that each task's stack and
@@ -418,7 +367,10 @@ pub(crate) fn task_body(id: usize, name: &str, busy_ms: u64) -> ! {
         counter += 1;
         TASK_COUNTERS[id].store(counter, Ordering::Relaxed);
         if id == 2 {
-            draw_sched_status();
+            // Repaint the desktop if tick/mouse/shell marked it
+            // dirty (the topbar carries the sched counters that
+            // the old status-bar readout showed).
+            gui::render_if_dirty();
         }
         kprintln!(
             "[task {}] counter={} work={} checksum={:#018x} sched_tick={}",

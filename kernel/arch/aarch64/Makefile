@@ -11,6 +11,18 @@ run: build
 	$(QEMU) -machine virt -cpu cortex-a72 -m 512M -nographic \
 		-device ramfb -device virtio-keyboard-device -device virtio-tablet-device -serial mon:stdio -kernel $(KERNEL)
 
+# Persistent disk for ParsaFS (milestone 14): 16 MiB raw image,
+# created once; `sync` in the shell snapshots ramfs onto it and the
+# next boot restores it. Delete parsaos.img to start fresh.
+parsaos.img:
+	dd if=/dev/zero of=parsaos.img bs=1M count=16
+
+run-blk: build parsaos.img
+	$(QEMU) -machine virt -cpu cortex-a72 -m 512M -nographic \
+		-device ramfb -device virtio-keyboard-device -device virtio-tablet-device \
+		-device virtio-blk-device,drive=hd0 -drive if=none,file=parsaos.img,format=raw,id=hd0 \
+		-serial mon:stdio -kernel $(KERNEL)
+
 # Non-interactive evidence run: 7s timeout (>=5 one-second ticks,
 # interleaved [task A/B/C] counter lines from the preemptive
 # scheduler, and since milestone 10 the EL0 user evidence: hello/pid
@@ -35,17 +47,42 @@ test-sync:
 test-keyboard: build
 	python3 keyboard_test.py
 
-# Inject pointer events via QMP input-send-event (click outside the
-# button, then 3 clicks inside), capture serial evidence + screenshots
-# (your_files/parsaos-m8.png, docs/screenshot-m8.png)
+# Inject pointer events via QMP input-send-event (milestone-13
+# desktop: focus/drag windows), capture serial evidence + screenshot
+# (your_files/parsaos-m8.png; historical docs/screenshot-m8.png kept)
 test-mouse: build
 	python3 mouse_test.py
 
-# Drive the ramfs shell via sendkey (help/ls/cat/echo سلام/write/
+# Drive the ramfs shell in the GUI terminal via sendkey (help/ls/cat/echo سلام/write/
 # uname/uptime/backspace/clear), assert serial evidence, capture
 # screenshots (your_files/parsaos-m11.png, docs/screenshot-m11.png)
 test-shell: build
 	python3 shell_test.py
+
+# Drive the milestone-13 desktop: QMP pointer (focus/drag/close viewer,
+# focus/drag terminal) + HMP sendkey shell commands (help/ls/cat/echo
+# سلام/open/write/cat/windows/uname/uptime), assert serial evidence and
+# save docs/screenshot-m13.png
+test-gui: build
+	python3 gui_test.py
+
+# Two-boot virtio-blk persistence test: fresh 1 MiB raw disk, boot 1
+# writes /notes/persist.txt + sync (ParsaFS1 snapshot), boot 2 on the
+# same image loads it and cats the file back; boot 3 repeats with the
+# modern transport. Asserts serial + magic, saves screenshot-m14.png
+test-blk: build
+	python3 blk_test.py
+
+# Drive the milestone-15 ParsaLang VM via the shell `parsa` command,
+# assert serial [parsa] output and save docs/screenshot-m15.png
+test-parsa: build
+	python3 parsa_test.py
+
+# Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
+# VM, plus a parsac compile+run of the sample app
+test-lang:
+	cd ../../../lang && cargo test
+	cd ../../../lang && cargo run --quiet --bin parsac -- examples/hello.parsa --run
 
 # Boot with ramfb, screendump after ~3.5s, save docs/screenshot-m4.png
 screenshot: build

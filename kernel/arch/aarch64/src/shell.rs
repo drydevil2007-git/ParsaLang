@@ -90,7 +90,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  parsa [file]     run ParsaLang demo or .pbc file",
                 "  run <file> [..]  run .pbc or Linux ELF from ramfs",
                 "  file <name>      detect format + compat profile",
-                "  pkg list <file>  inspect .deb/.tar.gz/.tar package",
+                "  pkg list <file>  inspect .deb/.tar.gz/.tar.xz/.tar package",
                 "  install <file>   install package under /apps/<name>/",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
@@ -224,7 +224,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "pkg" => {
             let path = rest.strip_prefix("list ").map(|s| s.trim()).unwrap_or("");
             if path.is_empty() {
-                shell_out("usage: pkg list <file.deb|file.tar.gz|file.tar>");
+                shell_out("usage: pkg list <file.deb|file.tar.gz|file.tar.xz|file.tar>");
             } else if let Some(bytes) = fs.read(path) {
                 let bytes = bytes.to_vec();
                 match crate::pkg::inspect(&bytes) {
@@ -237,7 +237,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
         }
         "install" => {
             if rest.is_empty() {
-                shell_out("usage: install <file.deb|file.tar.gz|file.tar>");
+                shell_out("usage: install <file.deb|file.tar.gz|file.tar.xz|file.tar>");
             } else if let Some(bytes) = fs.read(rest) {
                 let bytes = bytes.to_vec();
                 // Inspect first to learn the install name (deb
@@ -331,7 +331,9 @@ fn pkg_stem(path: &str) -> String {
     let base = path.rsplit('/').next().unwrap_or(path);
     let stem = base
         .strip_suffix(".tar.gz")
+        .or_else(|| base.strip_suffix(".tar.xz"))
         .or_else(|| base.strip_suffix(".tgz"))
+        .or_else(|| base.strip_suffix(".txz"))
         .or_else(|| base.strip_suffix(".deb"))
         .or_else(|| base.strip_suffix(".tar"))
         .unwrap_or(base);

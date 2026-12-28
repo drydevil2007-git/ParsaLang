@@ -1,15 +1,20 @@
 //! Milestone 19: package/archive parsing — `ar` + `.deb`, `tar`
-//! (ustar), and gzip via `inflate.rs`. Pure `alloc`-only logic
-//! (no kernel state), host-tested by inclusion
+//! (ustar), and gzip via `inflate.rs`; milestone 23 adds XZ via
+//! `xz.rs` (most real distro `.deb` payloads are xz). Pure
+//! `alloc`-only logic (no kernel state), host-tested by inclusion
 //! (`tools/test_pkg_host.sh`); the shell (`shell.rs`) owns the
 //! ramfs writes and the `/apps/<name>/` install prefix.
 //!
 //! Formats:
 //! - `.deb`: an `ar` archive with `debian-binary` (must be 2.x),
-//!   `control.tar[.gz|.xz|.zst]` (metadata) and
-//!   `data.tar[.gz|.xz|.zst]` (payload). Other members (signatures
-//!   etc.) are ignored. bzip2 remains unsupported.
+//!   `control.tar[.gz|.xz]` (metadata: Package/Version/
+//!   Architecture/Depends/...) and `data.tar[.gz|.xz]` (the
+//!   payload). Other members (signatures etc.) are ignored.
+//!   `data.tar.zst|bz2` etc. are rejected with an honest error —
+//!   gzip, xz and uncompressed tar are implemented; zstd/bzip2
+//!   decoders are not in the kernel yet.
 //! - `.tar.gz` / `.tgz`: gzip stream containing a tar archive.
+//! - `.tar.xz`: XZ stream (detected by magic) containing a tar.
 //! - `.tar`: uncompressed ustar (incl. ustar prefix field, GNU
 //!   longname `L`, pax `x` path override, base-256 sizes).
 //!
@@ -35,39 +40,15 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::inflate;
+use crate::xz;
 
 pub(crate) const MAX_PACKAGE: usize = 2 * 1024 * 1024; // input bytes
 pub(crate) const MAX_TAR: usize = 1024 * 1024; // decompressed tar bytes
 pub(crate) const MAX_TOTAL: usize = 1024 * 1024; // extracted payload bytes
 pub(crate) const MAX_ENTRIES: usize = 256;
 pub(crate) const MAX_PATH: usize = 200;
-const XZ_MAX_MEMORY_KIB: u32 = 64 * 1024;
 
 type Res<T> = Result<T, String>;
-
-fn decode_xz(bytes: &[u8], limit: usize) -> Res<Vec<u8>> {
-    use lzma_rust2::{Read, XzReader};
-    let mut decoder = XzReader::new_mem_limit(bytes, false, XZ_MAX_MEMORY_KIB);
-    let mut output = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let remaining = limit.saturating_sub(output.len());
-        let request = core::cmp::min(chunk.len(), remaining.saturating_add(1));
-        let n = decoder.read(&mut chunk[..request])
-            .map_err(|_| String::from("invalid or unsupported xz stream"))?;
-        if n == 0 { return Ok(output); }
-        if n > remaining {
-            return Err(format!("decompressed archive exceeds {} byte limit", limit));
-        }
-        output.extend_from_slice(&chunk[..n]);
-    }
-}
-
-fn decode_zstd(bytes: &[u8], limit: usize) -> Res<Vec<u8>> {
-    zstd_codec::Decoder::new()
-        .decode_to_vec(bytes, limit)
-        .map_err(|_| String::from("invalid, unsupported or oversized zstd stream"))
-}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Control {
@@ -90,7 +71,7 @@ pub(crate) struct Entry {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PkgInfo {
-    /// "deb" | "tar.gz" | "tar"
+    /// "deb" | "tar.gz" | "tar.xz" | "tar"
     pub(crate) format: &'static str,
     pub(crate) control: Option<Control>,
     pub(crate) entries: Vec<Entry>,
@@ -133,6 +114,17 @@ fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgIn
         };
         process_tar(&tar, &mut info, sink)?;
         Ok(info)
+    } else if bytes.starts_with(&xz::MAGIC) {
+        let tar = xz::unxz(bytes, MAX_TAR)?;
+        let mut info = PkgInfo {
+            format: "tar.xz",
+            control: None,
+            entries: Vec::new(),
+            skipped: Vec::new(),
+            total_bytes: 0,
+        };
+        process_tar(&tar, &mut info, sink)?;
+        Ok(info)
     } else if bytes.len() >= 512 && &bytes[257..262] == b"ustar" {
         let mut info = PkgInfo {
             format: "tar",
@@ -145,7 +137,7 @@ fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgIn
         Ok(info)
     } else {
         Err(String::from(
-            "not a .deb, .tar.gz or .tar (bad magic; try `file <name>`)",
+            "not a .deb, .tar.gz, .tar.xz or .tar (bad magic; try `file <name>`)",
         ))
     }
 }
@@ -229,7 +221,6 @@ enum TarMember<'a> {
     Plain(&'a [u8]),
     Gzip(&'a [u8]),
     Xz(&'a [u8]),
-    Zstd(&'a [u8]),
     Unsupported(String),
 }
 
@@ -243,9 +234,6 @@ fn find_tar_member<'a>(members: &[ArMember<'a>], base: &str) -> Option<TarMember
         }
         if m.name == format!("{}.tar.xz", base) {
             return Some(TarMember::Xz(m.data));
-        }
-        if m.name == format!("{}.tar.zst", base) || m.name == format!("{}.tar.zstd", base) {
-            return Some(TarMember::Zstd(m.data));
         }
         if let Some(rest) = m.name.strip_prefix(&format!("{}.tar.", base)) {
             return Some(TarMember::Unsupported(rest.to_string()));
@@ -266,14 +254,11 @@ fn member_tar_bytes<'a>(m: TarMember<'a>, what: &str) -> Res<alloc::borrow::Cow<
         TarMember::Gzip(d) => inflate::gunzip(d, MAX_TAR)
             .map(alloc::borrow::Cow::Owned)
             .map_err(|e| format!("{}: {}", what, e)),
-        TarMember::Xz(d) => decode_xz(d, MAX_TAR)
-            .map(alloc::borrow::Cow::Owned)
-            .map_err(|e| format!("{}: {}", what, e)),
-        TarMember::Zstd(d) => decode_zstd(d, MAX_TAR)
+        TarMember::Xz(d) => xz::unxz(d, MAX_TAR)
             .map(alloc::borrow::Cow::Owned)
             .map_err(|e| format!("{}: {}", what, e)),
         TarMember::Unsupported(ext) => Err(format!(
-            "{}.tar.{}: {} compression not supported yet (only .gz and uncompressed)",
+            "{}.tar.{}: {} compression not supported yet (only .gz, .xz and uncompressed)",
             what, ext, ext
         )),
     }
@@ -547,9 +532,6 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    const DEB_XZ: &[u8] = include_bytes!("../../../../apps/packages/hello-parsa-xz.deb");
-    const DEB_ZST: &[u8] = include_bytes!("../../../../apps/packages/hello-parsa-zst.deb");
-
     /// Build one ustar header+data entry (host-test fixture).
     fn tar_entry(name: &str, data: &[u8], typeflag: u8, mode: u32) -> Vec<u8> {
         let mut b = vec![0u8; 512];
@@ -646,25 +628,63 @@ mod tests {
         assert_eq!(got, vec![("usr/bin/hello".to_string(), b"ELF!".to_vec())]);
     }
 
-    #[test]
-    fn deb_xz_and_zstd_samples_decode() {
-        for deb in [DEB_XZ, DEB_ZST] {
-            let info = inspect(deb).unwrap();
-            assert_eq!(info.format, "deb");
-            let control = info.control.unwrap();
-            assert_eq!(control.package, "hello-parsa");
-            assert_eq!(control.architecture, "arm64");
-            assert!(info.entries.iter().any(|e| e.path == "usr/share/parsa/hello.parsa"));
-        }
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
-    fn unsupported_compression_and_bad_inputs() {
+    fn deb_xz_members_and_tar_xz() {
+        // control.tar.xz / data.tar.xz generated with python3
+        // tarfile (ustar) + lzma FORMAT_XZ preset 6, CRC64 check
+        // (the real distro .deb combination, milestone 23).
+        let control_xz = unhex(
+            "fd377a585a000004e6d6b4460200210116000000742fe5a3e027ff00a85d00170bc8e7d9e5d1c3d5957d42dbdc0e5c6cd45912f2156c413517833ccc9093fae368d60b640473554b3bb00a4d9cd5b5d3e4660b8031998930322b692df0435e300dd16430f45e266e4c4cd8e1792c7acabb29990198eff1bb8669597759305b5c3006aad946e048b06defc2e0e6d736054b6f17c2572cf3f8eb3c57011e93f68ee40fdd58db50d4b58730b3ed072bac16529e10d9544d3a318a566522872de16bfc301d130908000085461f4cee63ae870001c401805000004439a9f5b1c467fb020000000004595a",
+        );
+        let data_xz = unhex(
+            "fd377a585a000004e6d6b4460200210116000000742fe5a3e027ff009b5d00170bcb2789f2ed0804f078eb748cec110cb39100ad5c97c180dbf67c5540e08e623c337a9c9a3ca19ee64333a8780d5a4f3c313fed22441505a2c59c4fb5a9362dbd0196708093f3d83aab8e1f626d9af40e5534049deda1332b10206e322c82ec7378aca674847edbd80467c0b9b84cd5ea698f43703c435b91e2a668d45a924d82ad936465a9628cb25441a23cbf13502c163679849839355f000000475d29da23a471c30001b701805000002b461f78b1c467fb020000000004595a",
+        );
         let mut deb = b"!<arch>\n".to_vec();
         deb.extend(ar_member("debian-binary", b"2.0\n"));
-        deb.extend(ar_member("data.tar.xz", b"\xfd7zXZ\0junk"));
+        deb.extend(ar_member("control.tar.xz", &control_xz));
+        deb.extend(ar_member("data.tar.xz", &data_xz));
+        let mut got = Vec::new();
+        let info = extract(&deb, &mut |p, d| got.push((p.to_string(), d.to_vec()))).unwrap();
+        assert_eq!(info.format, "deb");
+        let c = info.control.unwrap();
+        assert_eq!(c.package, "hello-parsa-xz");
+        assert_eq!(c.version, "2.0");
+        assert_eq!(
+            got,
+            vec![
+                ("usr/bin/hello".to_string(), b"ELF!".to_vec()),
+                ("usr/share/doc/readme.txt".to_string(), b"xz readme\n".to_vec()),
+            ]
+        );
+        // Top-level .tar.xz detected by XZ magic.
+        let info = inspect(&data_xz).unwrap();
+        assert_eq!(info.format, "tar.xz");
+        assert_eq!(info.entries.len(), 2);
+    }
+
+    #[test]
+    fn deb_corrupt_xz_and_unsupported_compression() {
+        // Corrupt xz payload: honest xz error, not a tar error.
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend(ar_member("debian-binary", b"2.0\n"));
+        deb.extend(ar_member("data.tar.xz", b"\xfd7zXZ\0junkjunkjunk"));
         let e = inspect(&deb).unwrap_err();
         assert!(e.contains("xz"), "{}", e);
+        // zstd/bzip2 members are still honestly unsupported.
+        for ext in ["zst", "bz2"] {
+            let mut deb = b"!<arch>\n".to_vec();
+            deb.extend(ar_member("debian-binary", b"2.0\n"));
+            deb.extend(ar_member(&format!("data.tar.{}", ext), b"junk"));
+            let e = inspect(&deb).unwrap_err();
+            assert!(e.contains(ext) && e.contains("not supported"), "{}", e);
+        }
         // ar but not a deb; garbage; truncated tar.
         let mut ar = b"!<arch>\n".to_vec();
         ar.extend(ar_member("foo.o", b"obj"));

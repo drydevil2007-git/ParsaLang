@@ -81,6 +81,7 @@ mod vm;
 mod filetype;
 mod elf;
 mod inflate;
+mod xz;
 mod pkg;
 mod shell;
 mod handlers;

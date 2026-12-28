@@ -143,16 +143,19 @@ impl Ramfs {
             include_bytes!("../../../../apps/packages/hello-parsa.deb"),
         );
         self.put(
+            "/hello-tar.tar.gz",
+            include_bytes!("../../../../apps/packages/hello-tar.tar.gz"),
+        );
+        // Milestone 23: XZ variants (control.tar.xz/data.tar.xz
+        // .deb like real distro packages, and a .tar.xz), decoded
+        // in-kernel by xz.rs.
+        self.put(
             "/hello-parsa-xz.deb",
             include_bytes!("../../../../apps/packages/hello-parsa-xz.deb"),
         );
         self.put(
-            "/hello-parsa-zst.deb",
-            include_bytes!("../../../../apps/packages/hello-parsa-zst.deb"),
-        );
-        self.put(
-            "/hello-tar.tar.gz",
-            include_bytes!("../../../../apps/packages/hello-tar.tar.gz"),
+            "/hello-tar.tar.xz",
+            include_bytes!("../../../../apps/packages/hello-tar.tar.xz"),
         );
         // Crafted header-only samples for `file` format detection
         // (filetype.rs). These are NOT runnable programs/packages:
@@ -270,7 +273,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /hello-parsa*.deb /hello-tar.tar.gz /samples/*)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {

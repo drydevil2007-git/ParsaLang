@@ -434,6 +434,7 @@ struct Window {
     kind: WinKind,
     title: String,
     path: String,
+    minimized: bool,
     x: i32,
     y: i32,
     w: i32,
@@ -507,7 +508,11 @@ impl GuiState {
     }
 
     fn focused_id(&self) -> Option<u32> {
-        self.windows.last().map(|w| w.id)
+        self.windows
+            .iter()
+            .rev()
+            .find(|w| !w.minimized)
+            .map(|w| w.id)
     }
 
     fn terminal_open(&self) -> bool {
@@ -516,7 +521,8 @@ impl GuiState {
 
     fn raise(&mut self, id: u32) {
         if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
-            let w = self.windows.remove(pos);
+            let mut w = self.windows.remove(pos);
+            w.minimized = false;
             self.windows.push(w);
         }
     }
@@ -548,6 +554,7 @@ impl GuiState {
             kind: WinKind::Viewer,
             title: format!("Viewer: {}", full),
             path: full.clone(),
+            minimized: false,
             x,
             y,
             w,
@@ -594,6 +601,7 @@ pub(crate) fn open_terminal() {
             kind: WinKind::Terminal,
             title: String::from("Terminal - ParsaOS shell"),
             path: String::new(),
+            minimized: false,
             x: 36,
             y: 58,
             w: 620,
@@ -616,13 +624,14 @@ pub(crate) fn windows_list() -> String {
     let mut parts: Vec<String> = Vec::new();
     for w in &st.windows {
         parts.push(format!(
-            "{}#{} ({},{} {}x{})",
+            "{}#{} ({},{} {}x{}){}",
             w.kind.name(),
             w.id,
             w.x,
             w.y,
             w.w,
-            w.h
+            w.h,
+            if w.minimized { " (minimized)" } else { "" }
         ));
     }
     parts.join(" | ")
@@ -737,6 +746,7 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
         kind: WinKind::Terminal,
         title: String::from("Terminal - ParsaOS shell"),
         path: String::new(),
+        minimized: false,
         x: 36,
         y: 58,
         w: 620,
@@ -748,6 +758,7 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
         kind: WinKind::Viewer,
         title: String::from("Viewer: /notes/fa.txt"),
         path: String::from("/notes/fa.txt"),
+        minimized: false,
         x: 690,
         y: 104,
         w: 550,
@@ -921,25 +932,33 @@ fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
                         if let Some(id) = st.windows.iter()
                             .find(|w| w.kind == WinKind::Terminal).map(|w| w.id)
                         {
-                            st.raise(id);
+                            if st.focused_id() == Some(id) {
+                                if let Some(win) = st.find_mut(id) {
+                                    win.minimized = true;
+                                }
+                                serial_line("[gui]", &format!("minimize terminal (id {})", id));
+                            } else {
+                                st.raise(id);
+                            }
                         }
                     } else {
                         let id = st.alloc_id();
                         st.windows.push(Window {
                             id, kind: WinKind::Terminal,
                             title: String::from("Terminal - ParsaOS shell"),
-                            path: String::new(), x: 36, y: 58, w: 620, h: 470,
+                            path: String::new(), minimized: false,
+                            x: 36, y: 58, w: 620, h: 470,
                         });
                         serial_line("[gui]", &format!("open terminal (id {})", id));
                     }
                 }
                 1 => {
                     serial_line("[gui]", "dock files");
-                    st.open_viewer("/notes/fa.txt");
+                    dock_open_viewer(st, "/notes/fa.txt");
                 }
                 _ => {
                     serial_line("[gui]", "dock help");
-                    st.open_viewer("/readme");
+                    dock_open_viewer(st, "/readme");
                 }
             }
             mark_dirty();
@@ -949,6 +968,28 @@ fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
     serial_line("[gui]", "dock click");
     mark_dirty();
     true
+}
+
+/// Reopen a docked viewer, or minimize it when its matching document is
+/// already focused. A different document always retargets and raises it.
+fn dock_open_viewer(st: &mut GuiState, path: &str) {
+    let full = crate::ramfs::normalize(path);
+    let focused = st.focused_id();
+    if let Some(id) = st
+        .windows
+        .iter()
+        .find(|w| w.kind == WinKind::Viewer && w.path == full)
+        .map(|w| w.id)
+    {
+        if focused == Some(id) {
+            if let Some(win) = st.find_mut(id) {
+                win.minimized = true;
+            }
+            serial_line("[gui]", &format!("minimize viewer (id {})", id));
+            return;
+        }
+    }
+    st.open_viewer(path);
 }
 
 /// Draw one line shaped + bidi-ordered between `left` and `right`
@@ -1174,7 +1215,9 @@ pub(crate) fn render() {
     let focused = st.focused_id();
     for i in 0..st.windows.len() {
         let win = &st.windows[i];
-        draw_window(st, win, focused == Some(win.id));
+        if !win.minimized {
+            draw_window(st, win, focused == Some(win.id));
+        }
     }
     draw_dock(st);
     draw_cursor(st);
@@ -1237,7 +1280,7 @@ fn on_mouse_down(st: &mut GuiState) {
         .windows
         .iter()
         .rev()
-        .find(|w| w.contains(x, y))
+        .find(|w| !w.minimized && w.contains(x, y))
         .map(|w| w.id);
     let Some(id) = hit else {
         serial_line("[gui]", &format!("click desktop at ({}, {})", x, y));

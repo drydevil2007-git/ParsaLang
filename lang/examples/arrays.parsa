@@ -1,0 +1,26 @@
+// Arrays, indexing, for-in, builtins, and a closure.
+
+let scores = [18, 20, 15, 19]
+push(scores, 17)
+
+let total = 0
+for score in scores {
+    total += score
+}
+let average = float(total) / len(scores)
+
+print("نمره‌ها: {scores}")
+print("مجموع: {total}، میانگین: {average}")
+
+// A closure captures its defining scope.
+fn make_counter() {
+    let n = 0
+    fn next() {
+        n += 1
+        return n
+    }
+    return next
+}
+
+let counter = make_counter()
+print(counter(), counter(), counter())

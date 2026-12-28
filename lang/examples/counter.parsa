@@ -1,0 +1,12 @@
+// شمارنده — the counter from DESIGN.md, without the UI layer (yet).
+// `state` is an alias for `let` in this prototype; it will mean reactive
+// UI state once the declarative `app`/`view` layer exists.
+
+state count = 0
+
+while count < 5 {
+    count += 1
+    print("شمارنده: {count}")
+}
+
+print("تمام شد!")

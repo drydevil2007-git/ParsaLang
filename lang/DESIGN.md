@@ -67,3 +67,9 @@ app Counter {
     }
 }
 ```
+
+## Prototype (Milestone 12)
+
+The core language (everything except the declarative `app`/`view` UI
+layer) now runs as a host interpreter: see `lang/README.md`. Working
+name "ParsaLang", extension `.parsa` — both for Diti to decide.

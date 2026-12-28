@@ -1,0 +1,18 @@
+// Persian strings, Persian identifiers, Persian digits, interpolation —
+// all first-class. Keywords stay English for now (Persian aliases: TBD).
+
+fn سلام_کن(نام: string) -> string {
+    return "سلام {نام}! به پارسا‌اواس خوش آمدی 🌟"
+}
+
+let نام = "دنیا"
+print(سلام_کن(نام))
+
+let ساعت = ۹
+if ساعت < 12 {
+    print("صبح بخیر!")
+} else if ساعت < 18 {
+    print("روز بخیر!")
+} else {
+    print("شب بخیر!")
+}

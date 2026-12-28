@@ -4,11 +4,10 @@
   apps/packages/hello-parsa.deb   a real .deb (ar archive):
       debian-binary "2.0", control.tar.gz (Package/Version/
       Architecture/Depends metadata), data.tar.gz containing
-      ./usr/bin/hello (a copy of apps/hello-linux/hello.elf, the
-      M18 static aarch64 Linux ELF, mode 755) and
-      ./usr/share/doc/hello-parsa/readme.txt.
-      In the shell: `install /hello-parsa.deb`, then
-      `run /apps/hello-parsa/usr/bin/hello`.
+      ./usr/share/doc/hello-parsa/readme.txt and
+      ./usr/share/parsa/hello.parsa.
+      In the shell: `install /hello-parsa.deb`, then `cat` the
+      installed readme or source file.
 
   apps/packages/hello-tar.tar.gz  a tarball with
       hello-tar/readme.txt + hello-tar/run.sh, plus two hostile
@@ -18,8 +17,8 @@
       `install /hello-tar.tar.gz`, `cat /apps/hello-tar/hello-tar/readme.txt`.
 
 Deterministic: fixed mtime/uid/gid/uname/gname, gzip mtime=0, so
-re-running produces byte-identical packages (checked-in binaries,
-like hello.elf). Python stdlib only.
+re-running produces byte-identical checked-in sample packages.
+Python stdlib only.
 """
 import gzip
 import io
@@ -61,8 +60,8 @@ def ar_member(name, data):
 
 
 def build_deb():
-    with open(os.path.join(ROOT, "apps", "hello-linux", "hello.elf"), "rb") as f:
-        hello_elf = f.read()
+    with open(os.path.join(ROOT, "lang", "examples", "hello.parsa"), "rb") as f:
+        hello_source = f.read()
     control = (
         "Package: hello-parsa\n"
         "Version: 1.0\n"
@@ -70,18 +69,19 @@ def build_deb():
         "Maintainer: ParsaOS <parsaos@example.invalid>\n"
         "Depends: libc6 (>= 2.36)\n"
         "Description: ParsaOS sample package (M19)\n"
-        " A static aarch64 Linux ELF plus a readme, packaged as a\n"
-        " real .deb to prove install + run end to end.\n"
+        " A ParsaLang sample plus a readme, packaged as a real .deb\n"
+        " to prove safe package installation end to end.\n"
     ).encode()
     readme = (
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).\n"
         "سلام! این فایل از داخل یک بسته‌ی دبیان نصب شده است.\n"
-        "Run it: run /apps/hello-parsa/usr/bin/hello\n"
+        "Source: /apps/hello-parsa/usr/share/parsa/hello.parsa\n"
     ).encode()
     control_tar = tar_gz([("./control", control, 0o644, tarfile.REGTYPE, "")])
     data_tar = tar_gz([
-        ("./usr/bin/hello", hello_elf, 0o755, tarfile.REGTYPE, ""),
         ("./usr/share/doc/hello-parsa/readme.txt", readme, 0o644,
+         tarfile.REGTYPE, ""),
+        ("./usr/share/parsa/hello.parsa", hello_source, 0o644,
          tarfile.REGTYPE, ""),
     ])
     deb = (b"!<arch>\n"

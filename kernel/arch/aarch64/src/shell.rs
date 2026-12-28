@@ -90,6 +90,8 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  parsa [file]     run ParsaLang demo or .pbc file",
                 "  run <file>       run a .pbc program from ramfs",
                 "  file <name>      detect format + compat profile",
+                "  pkg list <file>  inspect .deb or .tar.gz",
+                "  install <file>   install a safe package under /apps",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -217,6 +219,35 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 shell_out(&format!("  profile: {}", d.profile));
             } else {
                 shell_out(&format!("file: no such file: {}", rest));
+            }
+        }
+        "pkg" => match rest.split_once(char::is_whitespace) {
+            Some(("list", path)) if !path.trim().is_empty() => {
+                let path = path.trim();
+                if let Some(bytes) = fs.read(path).map(|b| b.to_vec()) {
+                    match pkg::list(&bytes) {
+                        Ok(lines) => for line in lines { shell_out(&line); },
+                        Err(e) => shell_out(&format!("pkg: {}", e)),
+                    }
+                } else {
+                    shell_out(&format!("pkg: no such file: {}", path));
+                }
+            }
+            _ => shell_out("usage: pkg list <file>"),
+        },
+        "install" => {
+            if rest.is_empty() {
+                shell_out("usage: install <file.deb|file.tar.gz>");
+            } else if let Some(bytes) = fs.read(rest).map(|b| b.to_vec()) {
+                match pkg::install(fs, &bytes) {
+                    Ok((name, count, total, refused)) => {
+                        shell_out(&format!("installed {} files ({} bytes) under /apps/{}", count, total, name));
+                        for entry in refused { shell_out(&format!("install refused: {}", entry)); }
+                    }
+                    Err(e) => shell_out(&format!("install: {}", e)),
+                }
+            } else {
+                shell_out(&format!("install: no such file: {}", rest));
             }
         }
         "uname" => shell_out("ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),

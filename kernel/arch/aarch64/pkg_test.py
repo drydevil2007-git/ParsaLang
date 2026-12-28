@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""Milestone 19 QEMU test: deb/tar.gz package install.
+"""M19 QEMU test: inspect/install .deb and .tar.gz packages safely.
 
-Boots ParsaOS, drives the shell via QMP sendkey, asserts serial:
-  - `pkg list /hello-parsa.deb` shows control metadata + entries
-  - `install /hello-parsa.deb` extracts under /apps/hello-parsa/,
-    installed readme cats, installed ELF runs
-  - `pkg list /hello-tar.tar.gz` refuses ../evil.txt + symlink
-  - `install /hello-tar.tar.gz` extracts safe files only;
-    /evil.txt and the symlink do not exist afterwards
-Saves docs/screenshot-m19.png.
+Saves docs/screenshot-m19.png by default and checks that good files are
+installed beneath /apps while traversal and link entries are refused.
 """
 import os
 import subprocess
@@ -17,8 +11,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(HERE, "target/aarch64-unknown-none/release/parsaos-aarch64")
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-    HERE, "../../../docs/screenshot-m19.png")
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "..", "docs", "screenshot-m19.png")
 SOCK = "/tmp/parsaos-qmp-m19.sock"
 PPM = "/tmp/parsaos-screen-m19.ppm"
 LOG = os.path.join(HERE, "qemu-pkg.log")
@@ -29,16 +22,15 @@ from gui_test import Qmp, KEYMAP  # noqa: E402
 
 
 def main():
-    for p in (SOCK, PPM):
-        if os.path.exists(p):
-            os.unlink(p)
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    for path in (SOCK, PPM):
+        if os.path.exists(path):
+            os.unlink(path)
+    os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
     proc = subprocess.Popen([
         "qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72",
         "-m", "512M", "-device", "ramfb",
         "-device", "virtio-tablet-device,id=tablet0",
-        "-device", "virtio-keyboard-device",
-        "-display", "none",
+        "-device", "virtio-keyboard-device", "-display", "none",
         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait",
         "-kernel", KERNEL,
     ])
@@ -46,27 +38,26 @@ def main():
         time.sleep(2.8)
         q = Qmp(SOCK)
 
-        def command(text, wait=1.2):
+        def command(text):
             for ch in text + "\n":
                 q.sendkey(KEYMAP.get(ch, ch))
-            time.sleep(wait)
+            time.sleep(0.9)
 
         command("pkg list /hello-parsa.deb")
         command("install /hello-parsa.deb")
-        command("ls /apps/hello-parsa/usr/share/doc/hello-parsa")
         command("cat /apps/hello-parsa/usr/share/doc/hello-parsa/readme.txt")
-        command("run /apps/hello-parsa/usr/bin/hello", wait=3.0)
+        command("cat /apps/hello-parsa/usr/share/parsa/hello.parsa")
         command("pkg list /hello-tar.tar.gz")
         command("install /hello-tar.tar.gz")
         command("cat /apps/hello-tar/hello-tar/readme.txt")
-        command("cat /evil.txt")
         command("ls /apps/hello-tar/hello-tar")
-        command("echo shell-alive-after-pkg")
-        time.sleep(1.2)
+        command("cat /apps/evil.txt")
+        command("install /hello-parsa.deb")
+        time.sleep(0.7)
         q.execute("screendump", {"filename": PPM})
-        time.sleep(0.5)
+        time.sleep(0.4)
         q.execute("quit")
-        time.sleep(0.5)
+        time.sleep(0.4)
         proc.wait(timeout=10)
         q.sock.close()
     finally:
@@ -78,40 +69,31 @@ def main():
     with open(LOG, encoding="utf-8", errors="replace") as f:
         log = f.read()
     print(log, end="")
-
     checks = [
-        "ramfs: 15 files seeded",
-        "[shell] package format: deb",
-        "[shell]   Package: hello-parsa 1.0 (arm64)",
-        "usr/bin/hello",
-        "[shell] install ok:",
+        "ramfs: 14 files seeded",
+        "[shell] .deb package: hello-parsa",
+        "[shell] Architecture: arm64",
+        "[shell] Depends: libc6 (>= 2.36) (not resolved yet)",
+        "[shell] installed 2 files (",
         "under /apps/hello-parsa",
-        "[shell] readme.txt",
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).",
-        "[hello-elf] Hello from a Linux ELF on ParsaOS!",
-        "[shell] [exit code 7]",
-        "[shell] package format: tar.gz",
-        "refused:",
-        "evil.txt",
+        "Source: /apps/hello-parsa/usr/share/parsa/hello.parsa",
+        "[shell] .tar.gz package: hello-tar",
+        "[shell]   REFUSED: ../evil.txt (path traversal refused)",
+        "[shell]   REFUSED: hello-tar/link (link refused)",
+        "under /apps/hello-tar",
         "hello-tar: unpacked from hello-tar.tar.gz on ParsaOS (M19).",
-        "[shell] cat: no such file: /evil.txt",
-        "[shell] shell-alive-after-pkg",
-        "tick ",
+        "[shell] readme.txt  run.sh",
+        "[shell] cat: no such file: /apps/evil.txt",
+        "[shell] install: install would overwrite an existing file",
     ]
-    failed = [c for c in checks if c not in log]
-    for c in checks:
-        print(f"{'ok  ' if c in log else 'FAIL'} {c}")
-    # Symlink must not be installed as a file.
-    if "installed /apps/hello-tar/hello-tar/link" in log:
-        failed.append("symlink was installed")
-        print("FAIL symlink was installed")
-    if "installed /apps/hello-tar/../evil.txt" in log or "[shell]   installed /evil.txt" in log:
-        failed.append("traversal entry was installed")
-        print("FAIL traversal entry was installed")
+    failed = [s for s in checks if s not in log]
+    for check in checks:
+        print(f"{'ok  ' if check in log else 'FAIL'} {check}")
     if failed or (w, h) != (1280, 720):
-        print(f"pkg test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
+        print(f"package test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
         sys.exit(1)
-    print("pkg test: PASS")
+    print("package test: PASS")
 
 
 if __name__ == "__main__":

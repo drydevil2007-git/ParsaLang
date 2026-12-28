@@ -78,6 +78,8 @@ mod blk;
 mod gui;
 mod vm;
 mod filetype;
+mod inflate;
+mod pkg;
 mod shell;
 mod handlers;
 mod arch_asm;

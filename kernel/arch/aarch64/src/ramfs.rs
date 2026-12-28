@@ -125,6 +125,14 @@ impl Ramfs {
             include_str!("../../../../lang/examples/hello.parsa").as_bytes(),
         );
         self.put("/hello.pbc", crate::vm::HELLO_PBC);
+        self.put(
+            "/hello-parsa.deb",
+            include_bytes!("../../../../apps/packages/hello-parsa.deb"),
+        );
+        self.put(
+            "/hello-tar.tar.gz",
+            include_bytes!("../../../../apps/packages/hello-tar.tar.gz"),
+        );
         // Crafted header-only samples for `file` format detection
         // (filetype.rs). These are NOT runnable programs/packages:
         // just enough valid header structure for the magic-byte
@@ -241,7 +249,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /samples/*)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello-parsa.deb /hello-tar.tar.gz /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {

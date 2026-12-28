@@ -12,7 +12,7 @@ shows the post-clear terminal with shaped Persian and a prompt.
 Expected serial evidence (shell mirrors every line as [shell] ...):
   [shell] ParsaOS shell ready (ramfs at /, type 'help')
   [shell] parsa> help        + command list
-  [shell] hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt
+  [shell] hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt
   [shell] سلام، به پارسا خوش آمدید
   [layout: FA] ... [shell] parsa> echo سلام ... [layout: EN]
   [shell] wrote /notes/hello.txt (8 bytes)
@@ -118,11 +118,11 @@ def main():
         log = f.read()
     print(log, end="")
     checks = [
-        "ramfs: 12 files seeded",
+        "ramfs: 15 files seeded",
         "[shell] ParsaOS shell ready",
         "[shell] parsa> help",
         "[shell]   ls [dir]         list ramfs files",
-        "[shell] hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt",
+        "[shell] hello-parsa.deb  hello-tar.tar.gz  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  welcome.txt",
         "[shell] سلام، به پارسا خوش آمدید",
         "[layout: FA]",
         "[shell] parsa> echo سلام",

@@ -85,6 +85,22 @@ test-parsa: build
 test-file: build
 	python3 file_test.py
 
+# Drive milestone-18 Linux ELF profile via the shell: `run
+# /hello.elf world` loads the seeded static aarch64 PIE as an EL0
+# process (Linux syscalls: write/uname/brk/mmap/read/fstat/...),
+# exit code 7 reported, second run after reap; assert serial
+# evidence and save docs/screenshot-m18.png
+test-elf: build
+	python3 elf_test.py
+
+# Milestone 19: deb/tar.gz install via shell (traversal + symlink refused)
+test-pkg: build
+	python3 pkg_test.py
+
+# Milestone 21: settings window + minimize/restore via QMP pointer
+test-settings: build
+	python3 settings_test.py
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

@@ -58,6 +58,13 @@ fn is_complete(source: &str) -> bool {
                     }
                 }
             }
+            '#' => {
+                for sc in chars.by_ref() {
+                    if sc == '\n' {
+                        break;
+                    }
+                }
+            }
             '{' | '(' | '[' => depth += 1,
             '}' | ')' | ']' => depth -= 1,
             _ => {}

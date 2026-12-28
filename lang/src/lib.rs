@@ -1,10 +1,12 @@
 //! ParsaLang (working name) — the ParsaOS app language.
 //! See `lang/README.md` and `lang/DESIGN.md`.
 //!
-//! Two engines live here: the milestone-12 tree-walking interpreter
-//! (`lexer`/`parser`/`interp`, richer host prototype) and the
-//! milestone-15 compiler toolchain (`pbc`: `.parsa` -> PBC1 bytecode
-//! for the in-kernel VM, plus a reference host VM).
+//! One frontend, two engines (M16 unification): `lexer`/`parser`
+//! produce the shared `ast` tree; the tree-walking interpreter
+//! (`interp`) evaluates all of it, and the compiler toolchain (`pbc`:
+//! `.parsa` -> PBC1 bytecode for the in-kernel VM, plus a reference
+//! host VM) compiles the subset the bytecode VM supports, rejecting
+//! the rest with positioned errors.
 
 pub mod ast;
 pub mod error;

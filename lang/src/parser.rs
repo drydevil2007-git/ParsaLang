@@ -1,4 +1,6 @@
-//! Recursive-descent parser producing the AST in `ast.rs`.
+//! Recursive-descent parser producing the AST in `ast.rs` — the single
+//! frontend parser shared by the interpreter and the PBC1 compiler
+//! (M16 unification; the M15 compiler's own parser is gone).
 //!
 //! Precedence (lowest to highest):
 //! `or`/`||` < `and`/`&&` < `==` `!=` < `<` `<=` `>` `>=` < `..` `..=`

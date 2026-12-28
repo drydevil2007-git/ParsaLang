@@ -1,7 +1,9 @@
-//! Tokenizer. Persian is first-class here: identifiers may be Persian words
+//! Tokenizer — the single frontend lexer shared by the interpreter and
+//! the PBC1 compiler (M16 unification; the M15 compiler's own lexer is
+//! gone). Persian is first-class here: identifiers may be Persian words
 //! (including ZWNJ, e.g. `می‌خواهم`), numeric literals may use Persian or
 //! Arabic-Indic digits (`۱۲۳`), and string literals are full Unicode with
-//! `{expr}` interpolation.
+//! `{expr}` interpolation. Comments: `//`, `#`, and `/* ... */`.
 
 use crate::error::{Error, Result};
 
@@ -238,7 +240,18 @@ impl Lexer {
                 Some(c) if c.is_whitespace() => {
                     self.advance();
                 }
+                // Line comments: `//` and `#` (the latter was the M15
+                // compiler frontend's spelling; both work everywhere now
+                // that there is one shared frontend).
                 Some('/') if self.peek2() == Some('/') => {
+                    while let Some(c) = self.peek() {
+                        if c == '\n' {
+                            break;
+                        }
+                        self.advance();
+                    }
+                }
+                Some('#') => {
                     while let Some(c) = self.peek() {
                         if c == '\n' {
                             break;
@@ -598,6 +611,16 @@ mod tests {
     fn comments_are_skipped() {
         assert_eq!(
             kinds("// سلام\n1 /* block */ + 2"),
+            vec![
+                TokenKind::Int(1),
+                TokenKind::Plus,
+                TokenKind::Int(2),
+                TokenKind::Eof
+            ]
+        );
+        // `#` line comments (formerly compiler-frontend only) lex the same.
+        assert_eq!(
+            kinds("# سلام\n1 + 2 # trailing"),
             vec![
                 TokenKind::Int(1),
                 TokenKind::Plus,

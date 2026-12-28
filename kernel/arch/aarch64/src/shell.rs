@@ -40,7 +40,7 @@ pub(crate) static mut SHELL_FA: bool = false;
 pub(crate) fn shell_init_state() {
     unsafe {
         let h = &mut *(&raw mut SHELL_HISTORY);
-        h.push("ParsaOS 0.15 shell ready - type 'help'".to_string());
+        h.push("ParsaOS 0.22 shell ready - type 'help'".to_string());
         h.push("Click a titlebar to drag; X closes.".to_string());
     }
 }
@@ -91,7 +91,6 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  run <file> [..]  run .pbc or Linux ELF from ramfs",
                 "  file <name>      detect format + compat profile",
                 "  pkg list <file>  inspect .deb/.tar.gz/.tar package",
-                "                   .deb supports gzip, xz and zstd payloads",
                 "  install <file>   install package under /apps/<name>/",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
@@ -279,7 +278,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 shell_out(&format!("install: no such file: {}", rest));
             }
         }
-        "uname" => shell_out("ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
+        "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
         "uptime" | "tick" => shell_out(&format!(
             "up {}s (sched ticks {}, switches {}, keys dropped {})",
             TICK_COUNT.load(Ordering::Relaxed),

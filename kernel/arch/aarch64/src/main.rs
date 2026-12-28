@@ -53,6 +53,7 @@ extern crate alloc;
 /// NOTICE.md). Pure logic over `alloc::vec::Vec`; now that the kernel
 /// has a heap it runs in-kernel, not only in host tests.
 #[path = "../../../text/rtl.rs"]
+#[allow(dead_code)] // vendored RTL helpers not all used by the kernel yet
 mod rtl;
 
 /// Persian ISIRI 9147 keymap data, vendored from justOS (GPL).

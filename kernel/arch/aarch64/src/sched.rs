@@ -75,6 +75,7 @@ pub(crate) struct Task {
     /// or fabricated at spawn (workers).
     pub(crate) saved_sp: u64,
     pub(crate) stack_base: usize, // 0 for idle (boot stack)
+    #[allow(dead_code)] // kept for diagnostics; frame is derived at spawn
     pub(crate) stack_top: usize,
     pub(crate) guard_base: usize, // frame below the stack, 0 for idle
     pub(crate) runs: u64,         // times this task was switched in
@@ -180,7 +181,7 @@ pub(crate) fn sched_spawn_inner(
             write_volatile((frame + off) as *mut u64, 0);
         }
         write_volatile((frame + 0) as *mut u64, x0_arg); // x0 argument
-        write_volatile((frame + 240) as *mut u64, task_exit as usize as u64); // x30
+        write_volatile((frame + 240) as *mut u64, task_exit as *const () as usize as u64); // x30
         write_volatile((frame + 248) as *mut u64, elr); // ELR_EL1
         write_volatile((frame + 256) as *mut u64, spsr); // SPSR_EL1
 

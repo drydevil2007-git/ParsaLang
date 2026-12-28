@@ -486,7 +486,7 @@ pub fn init(uart: &mut Uart) -> bool {
         "  gui: terminal window id={} 620x470, viewer id={} 550x420 (/notes/fa.txt)",
         term_id, viewer_id
     );
-    st.term_lines.push(String::from("ParsaOS 0.14 shell ready - type 'help'"));
+    st.term_lines.push(String::from("ParsaOS 0.15 shell ready - type 'help'"));
     st.term_lines.push(String::from("Click a titlebar to drag; X closes."));
 
     unsafe {
@@ -515,13 +515,13 @@ fn draw_desktop(st: &GuiState) {
         scr_rect(0, y, FB_WIDTH as i32, h, (r << 16) | (g << 8) | bl);
     }
     // Subtle desktop hint below the windows.
-    scr_text(24, 606, 0x1C5270, "ParsaOS M14 desktop");
+    scr_text(24, 606, 0x1C5270, "ParsaOS M15 desktop");
     scr_text(24, 634, 0x163E57, "drag titlebar / click to raise / X closes");
 
     // Top bar.
     scr_rect(0, 0, FB_WIDTH as i32, TOPBAR_H, 0x0B1D33);
     scr_rect(0, TOPBAR_H - 2, FB_WIDTH as i32, 2, 0x2EC4B6);
-    scr_text(16, 24, 0x7FD4FF, "ParsaOS 0.14");
+    scr_text(16, 24, 0x7FD4FF, "ParsaOS 0.15");
     let layout = match st.layout {
         KbdLayout::En => "layout: EN",
         KbdLayout::Fa => "layout: FA",
@@ -1044,6 +1044,7 @@ fn shell_exec(st: &mut GuiState, line: &str) {
             shell_log(st, "  windows          list open windows");
             shell_log(st, "  uname / uptime   system info");
             shell_log(st, "  sync             save ramfs to ParsaFS disk");
+            shell_log(st, "  parsa            run ParsaLang demo (hello.pbc)");
             shell_log(st, "  clear            clear terminal");
         }
         "ls" => {
@@ -1157,8 +1158,15 @@ fn shell_exec(st: &mut GuiState, line: &str) {
                 }
             }
         }
+        "parsa" => {
+            if !arg.is_empty() && arg != "hello" && arg != "/app/hello.pbc" {
+                shell_log(st, "parsa: usage: parsa   (runs embedded hello.pbc)");
+            } else {
+                run_parsa_demo(st);
+            }
+        }
         "uname" => {
-            shell_log(st, "ParsaOS 0.14 aarch64 (QEMU virt) gui+ramfs+shell+blk");
+            shell_log(st, "ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm");
         }
         "uptime" => {
             let ticks = TICK_COUNT.load(Ordering::Relaxed);
@@ -1170,6 +1178,36 @@ fn shell_exec(st: &mut GuiState, line: &str) {
         }
         _ => {
             shell_log(st, &format!("unknown command: {} (try help)", cmd));
+        }
+    }
+}
+
+
+fn run_parsa_demo(st: &mut GuiState) {
+    let bytes = super::vm::HELLO_PBC;
+    let mut uart = Uart;
+    let _ = writeln!(
+        uart,
+        "[parsa] running embedded hello.pbc ({} bytes)",
+        bytes.len()
+    );
+    push_term_line(
+        st,
+        &format!("ParsaLang VM: hello.pbc ({} bytes)", bytes.len()),
+    );
+    match super::vm::run(bytes) {
+        Ok((output, steps)) => {
+            for line in output.lines() {
+                let _ = writeln!(uart, "[parsa] {}", line);
+                push_term_line(st, &format!("  {}", line));
+            }
+            let ok = format!("ok: ran in {} instructions", steps);
+            let _ = writeln!(uart, "[parsa] {}", ok);
+            push_term_line(st, &format!("[{}]", ok));
+        }
+        Err(e) => {
+            let _ = writeln!(uart, "[parsa] error: {}", e);
+            push_term_line(st, &format!("parsa: error: {}", e));
         }
     }
 }

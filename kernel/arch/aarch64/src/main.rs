@@ -1,4 +1,4 @@
-//! ParsaOS aarch64 kernel — milestone 13-14: GUI window manager + virtio-blk storage.
+//! ParsaOS aarch64 kernel — milestones 13-15: GUI, virtio-blk/ParsaFS, ParsaLang VM.
 //! Milestones 1-6: boot, exception vectors, GICv2, generic timer,
 //! EL1 MMU + frame allocator, ramfb framebuffer, heap allocator, and
 //! virtio-mmio keyboard input (EN/FA ISIRI 9147, Alt+Shift).
@@ -32,6 +32,8 @@ mod input;
 mod gui;
 /// Virtio-blk storage driver + ParsaFS snapshot layer (milestone 14).
 mod blk;
+/// ParsaLang PBC1 bytecode VM + embedded hello.pbc (milestone 15).
+mod vm;
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -1303,7 +1305,7 @@ pub extern "C" fn irq_handler() {
 pub extern "C" fn kernel_main() -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "ParsaOS aarch64: hello from ARM64");
-    let _ = writeln!(uart, "  milestone 13-14: GUI window manager + virtio-blk ParsaFS (QEMU virt)");
+    let _ = writeln!(uart, "  milestone 13-15: GUI + virtio-blk/ParsaFS + ParsaLang VM (QEMU virt)");
     let _ = writeln!(uart, "  CurrentEL = EL{}", current_el());
     let _ = writeln!(uart, "  MPIDR_EL1 = {:#018x}", mpidr());
     let _ = writeln!(uart, "  MIDR_EL1  = {:#018x}", midr());

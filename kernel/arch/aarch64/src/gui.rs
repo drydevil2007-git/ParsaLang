@@ -922,7 +922,7 @@ fn draw_dock(st: &GuiState) {
     scr_glass(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24, 209);
     let labels = ["Terminal", "Files", "ParsaLang", "Settings"];
     for i in 0..4 {
-        let (x, y, w, h) = dock_icon_rect(i);
+        let (x, y, w, _h) = dock_icon_rect(i);
         let hover = st.cursor_x >= x - 4 && st.cursor_x < x + w + 4
             && st.cursor_y >= DOCK_Y && st.cursor_y < DOCK_Y + DOCK_H;
         draw_dock_icon(i, x, y, hover, hover && st.mouse_down);

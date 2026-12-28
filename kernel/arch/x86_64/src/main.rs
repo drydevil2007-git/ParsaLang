@@ -13,6 +13,9 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+mod desktop;
+mod pe;
+
 // Multiboot1 header + 32-bit entry -> long mode.
 global_asm!(
     r#"
@@ -33,7 +36,7 @@ global_asm!(
     .align 4096
 pml4: .skip 4096
 pdpt: .skip 4096
-pd:   .skip 4096
+pd:   .skip 16384
     .align 16
 stack_bottom: .skip 16384
 stack_top:
@@ -57,17 +60,27 @@ _start:
     mov eax, offset pdpt
     or eax, 0x3
     mov [pml4], eax
-    mov eax, offset pd
+    xor ecx, ecx
+0:
+    mov eax, ecx
+    shl eax, 12
+    add eax, offset pd
     or eax, 0x3
-    mov [pdpt], eax
+    mov [pdpt + ecx*8], eax
+    inc ecx
+    cmp ecx, 4
+    jne 0b
     xor ecx, ecx
 1:
     mov eax, ecx
     shl eax, 21
     or eax, 0x83
     mov [pd + ecx*8], eax
+    mov edx, ecx
+    shr edx, 11
+    mov [pd + ecx*8 + 4], edx
     inc ecx
-    cmp ecx, 512
+    cmp ecx, 2048
     jne 1b
     // CR3, PAE, EFER.LME, paging on
     mov eax, offset pml4
@@ -99,19 +112,35 @@ long_mode:
 
 const COM1: u16 = 0x3F8;
 
-unsafe fn outb(port: u16, val: u8) {
+pub(crate) unsafe fn outb(port: u16, val: u8) {
     asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack));
 }
-unsafe fn inb(port: u16) -> u8 {
+pub(crate) unsafe fn inb(port: u16) -> u8 {
     let v: u8;
     asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack));
+    v
+}
+pub(crate) unsafe fn outw(port: u16, val: u16) {
+    asm!("out dx, ax", in("dx") port, in("ax") val, options(nomem, nostack));
+}
+pub(crate) unsafe fn inw(port: u16) -> u16 {
+    let v: u16;
+    asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack));
+    v
+}
+pub(crate) unsafe fn outl(port: u16, val: u32) {
+    asm!("out dx, eax", in("dx") port, in("eax") val, options(nomem, nostack));
+}
+pub(crate) unsafe fn inl(port: u16) -> u32 {
+    let v: u32;
+    asm!("in eax, dx", in("dx") port, out("eax") v, options(nomem, nostack));
     v
 }
 unsafe fn io_wait() {
     outb(0x80, 0);
 }
 
-struct Serial;
+pub(crate) struct Serial;
 impl Write for Serial {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         for b in s.bytes() {
@@ -124,9 +153,10 @@ impl Write for Serial {
     }
 }
 
+#[macro_export]
 macro_rules! kprintln {
     ($($arg:tt)*) => {{
-        let _ = writeln!(Serial, $($arg)*);
+        let _ = writeln!($crate::Serial, $($arg)*);
     }};
 }
 
@@ -222,6 +252,7 @@ pub extern "C" fn kernel_main() -> ! {
             IDT[i].set(fault_stub as u64);
         }
         IDT[32].set(timer_stub as u64);
+        IDT[33].set(desktop::kbd_stub as u64);
         #[repr(C, packed)]
         struct IdtPtr { limit: u16, base: u64 }
         let ptr = IdtPtr { limit: (core::mem::size_of_val(&IDT) - 1) as u16, base: core::ptr::addr_of!(IDT) as u64 };
@@ -236,7 +267,7 @@ pub extern "C" fn kernel_main() -> ! {
         outb(0xA1, 2); io_wait();
         outb(0x21, 1); io_wait();
         outb(0xA1, 1); io_wait();
-        outb(0x21, 0xFE);
+        outb(0x21, 0xFC); // unmask IRQ0 timer + IRQ1 keyboard
         outb(0xA1, 0xFF);
 
         // PIT channel 0, 100 Hz
@@ -248,6 +279,8 @@ pub extern "C" fn kernel_main() -> ! {
         asm!("sti");
     }
     kprintln!("  IDT + PIC + PIT 100Hz up, waiting for ticks (hlt)");
+    desktop::init();
+    pe::run_hello();
     loop {
         unsafe { asm!("hlt") };
     }

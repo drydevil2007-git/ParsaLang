@@ -21,8 +21,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld qemu-system-arm
-      - name: Build the seeded Linux ELF fixture
-        run: sh tools/build_hello_elf.sh
+      - name: Build seeded app fixtures
+        run: |
+          sh tools/build_hello_elf.sh
+          cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa
       - name: Run host package decoder tests
         working-directory: kernel/arch/aarch64
         run: make test-pkg-host

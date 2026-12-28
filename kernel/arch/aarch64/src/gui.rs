@@ -5,10 +5,8 @@
 //! light border, top sheen), black/white accent with colour only
 //! for state and app icons, large outer corner radius (26) with
 //! small inner corners, orange close control, and a floating
-//! dynamic dock bar at the bottom. The dock can restore or minimize its
-//! windows; that interaction follows justOS's desktop model. Design tokens
-//! and inspiration are attributed in NOTICE.md; rendering code is ParsaOS's
-//! own.
+//! dynamic dock bar at the bottom. Design tokens borrowed with
+//! attribution in NOTICE.md; rendering code is ParsaOS's own.
 //!
 //! The compositor draws into a second 1280x720 XRGB8888 backbuffer
 //! (900 frames from the frame allocator) and flushes it to the ramfb
@@ -420,6 +418,7 @@ fn serial_line(prefix: &str, text: &str) {
 enum WinKind {
     Terminal,
     Viewer,
+    Settings,
 }
 
 impl WinKind {
@@ -427,6 +426,7 @@ impl WinKind {
         match self {
             WinKind::Terminal => "terminal",
             WinKind::Viewer => "viewer",
+            WinKind::Settings => "settings",
         }
     }
 }
@@ -436,26 +436,24 @@ struct Window {
     kind: WinKind,
     title: String,
     path: String,
-    minimized: bool,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
+    minimized: bool,
 }
 
 impl Window {
-    fn minimize_hit(&self, x: i32, y: i32) -> bool {
-        x >= self.x + self.w - 72
-            && x < self.x + self.w - 40
-            && y >= self.y + 2
-            && y < self.y + TITLE_H - 2
-    }
-
     fn close_hit(&self, x: i32, y: i32) -> bool {
         x >= self.x + self.w - 34
             && x < self.x + self.w - 4
             && y >= self.y + 2
             && y < self.y + TITLE_H - 2
+    }
+
+    fn min_hit(&self, x: i32, y: i32) -> bool {
+        x >= self.x + self.w - 68 && x < self.x + self.w - 38
+            && y >= self.y + 2 && y < self.y + TITLE_H - 2
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
@@ -486,6 +484,9 @@ struct GuiState {
     /// assumption.
     pending_x: i32,
     pending_y: i32,
+    /// Wallpaper hue preset (m21 settings): 0 teal/violet,
+    /// 1 sunset, 2 forest.
+    wall_hue: u32,
 }
 
 impl GuiState {
@@ -499,6 +500,7 @@ impl GuiState {
             mouse_down: false,
             pending_x: 360,
             pending_y: 210,
+            wall_hue: 0,
         }
     }
 
@@ -517,11 +519,24 @@ impl GuiState {
     }
 
     fn focused_id(&self) -> Option<u32> {
-        self.windows
-            .iter()
-            .rev()
-            .find(|w| !w.minimized)
-            .map(|w| w.id)
+        self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id)
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.kind == WinKind::Settings) {
+            w.minimized = false;
+            let id = w.id;
+            self.raise(id);
+            serial_line("[gui]", "settings raise");
+            return;
+        }
+        let id = self.alloc_id();
+        self.windows.push(Window {
+            id, kind: WinKind::Settings,
+            title: String::from("Settings - تنظیمات"),
+            path: String::new(), x: 390, y: 120, w: 500, h: 400, minimized: false,
+        });
+        serial_line("[gui]", &format!("open settings (id {})", id));
     }
 
     fn terminal_open(&self) -> bool {
@@ -530,8 +545,7 @@ impl GuiState {
 
     fn raise(&mut self, id: u32) {
         if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
-            let mut w = self.windows.remove(pos);
-            w.minimized = false;
+            let w = self.windows.remove(pos);
             self.windows.push(w);
         }
     }
@@ -543,6 +557,7 @@ impl GuiState {
             let id;
             {
                 let w = &mut self.windows[pos];
+                w.minimized = false;
                 w.path = full.clone();
                 w.title = format!("Viewer: {}", full);
                 w.x = w.x.min(FB_WIDTH as i32 - w.w);
@@ -563,11 +578,11 @@ impl GuiState {
             kind: WinKind::Viewer,
             title: format!("Viewer: {}", full),
             path: full.clone(),
-            minimized: false,
             x,
             y,
             w,
             h,
+            minimized: false,
         });
         serial_line("[gui]", &format!("viewer path={} ({} bytes)", full, bytes));
         Some(id)
@@ -595,12 +610,13 @@ pub(crate) fn open_terminal() {
     }
     let st = state();
     if st.terminal_open() {
-        if let Some(id) = st
+        if let Some(w) = st
             .windows
-            .iter()
+            .iter_mut()
             .find(|w| w.kind == WinKind::Terminal)
-            .map(|w| w.id)
         {
+            w.minimized = false;
+            let id = w.id;
             st.raise(id);
         }
     } else {
@@ -610,11 +626,11 @@ pub(crate) fn open_terminal() {
             kind: WinKind::Terminal,
             title: String::from("Terminal - ParsaOS shell"),
             path: String::new(),
-            minimized: false,
             x: 36,
             y: 58,
             w: 620,
             h: 470,
+            minimized: false,
         });
         serial_line("[gui]", &format!("open terminal (id {})", id));
     }
@@ -633,15 +649,17 @@ pub(crate) fn windows_list() -> String {
     let mut parts: Vec<String> = Vec::new();
     for w in &st.windows {
         parts.push(format!(
-            "{}#{} ({},{} {}x{}){}",
+            "{}#{} ({},{} {}x{})",
             w.kind.name(),
             w.id,
             w.x,
             w.y,
             w.w,
-            w.h,
-            if w.minimized { " (minimized)" } else { "" }
+            w.h
         ));
+        if w.minimized {
+            parts.last_mut().unwrap().push_str(" [minimized]");
+        }
     }
     parts.join(" | ")
 }
@@ -662,7 +680,7 @@ fn state() -> &'static mut GuiState {
 /// Rich mesh wallpaper, computed once into its own buffer and
 /// copied each frame: deep navy base, teal glow top-left, violet
 /// glow right, indigo/magenta low, hash dither against banding.
-fn make_wallpaper(base: usize) {
+fn make_wallpaper(base: usize, hue: u32) {
     fn glow(x: i32, y: i32, cx: i32, cy: i32, rad: i32) -> u32 {
         let dx = x - cx;
         let dy = y - cy;
@@ -687,11 +705,17 @@ fn make_wallpaper(base: usize) {
                 *g += cg * a / 255;
                 *b += cb * a / 255;
             };
-            add(&mut r, &mut g, &mut b, 0, 52, 66, glow(x, y, 180, 60, 760));
-            add(&mut r, &mut g, &mut b, 42, 18, 92, glow(x, y, 1180, 140, 820));
-            add(&mut r, &mut g, &mut b, 12, 24, 78, glow(x, y, 640, 780, 900));
-            add(&mut r, &mut g, &mut b, 52, 6, 42, glow(x, y, 1120, 700, 620));
-            add(&mut r, &mut g, &mut b, 0, 36, 30, glow(x, y, 60, 680, 560));
+            // Hue presets (m21 settings swatches).
+            let [c1, c2, c3, c4, c5]: [(u32,u32,u32); 5] = match hue {
+                1 => [(92,38,4),(120,20,40),(80,30,10),(90,50,0),(60,16,60)],   // sunset
+                2 => [(4,66,30),(10,80,60),(6,50,20),(0,60,66),(30,70,10)],     // forest
+                _ => [(0,52,66),(42,18,92),(12,24,78),(52,6,42),(0,36,30)],     // teal/violet
+            };
+            add(&mut r, &mut g, &mut b, c1.0, c1.1, c1.2, glow(x, y, 180, 60, 760));
+            add(&mut r, &mut g, &mut b, c2.0, c2.1, c2.2, glow(x, y, 1180, 140, 820));
+            add(&mut r, &mut g, &mut b, c3.0, c3.1, c3.2, glow(x, y, 640, 780, 900));
+            add(&mut r, &mut g, &mut b, c4.0, c4.1, c4.2, glow(x, y, 1120, 700, 620));
+            add(&mut r, &mut g, &mut b, c5.0, c5.1, c5.2, glow(x, y, 60, 680, 560));
             // Dither.
             let h = ((x as u32).wrapping_mul(2654435761) ^ (y as u32).wrapping_mul(40503)) >> 28;
             let d = h % 3;
@@ -741,7 +765,7 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
         FB_WIDTH, FB_HEIGHT, base, frames_needed
     );
     if let Some(wall) = alloc_fb_buffer(uart, "wallpaper") {
-        make_wallpaper(wall);
+        make_wallpaper(wall, 0);
         WALL_ADDR.store(wall as u64, Ordering::Relaxed);
         let _ = writeln!(uart, "  gui: mesh wallpaper ready");
     }
@@ -755,11 +779,11 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
         kind: WinKind::Terminal,
         title: String::from("Terminal - ParsaOS shell"),
         path: String::new(),
-        minimized: false,
         x: 36,
         y: 58,
         w: 620,
         h: 470,
+        minimized: false,
     });
     let viewer_id = st.alloc_id();
     st.windows.push(Window {
@@ -767,11 +791,11 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
         kind: WinKind::Viewer,
         title: String::from("Viewer: /notes/fa.txt"),
         path: String::from("/notes/fa.txt"),
-        minimized: false,
         x: 690,
         y: 104,
         w: 550,
         h: 420,
+        minimized: false,
     });
     // Terminal is focused initially (top of z-order).
     st.raise(term_id);
@@ -881,8 +905,13 @@ fn draw_dock_icon(i: i32, x: i32, y: i32, hover: bool, pressed: bool) {
             scr_text(x + (48 - w) / 2, y + 36, TEXT, "پ");
         }
         _ => {
-            // Help: opens the README in the file viewer.
-            scr_text(x + 14, y + 36, TEXT, "?");
+            // Settings: gear (ring + spokes + hub).
+            for a in 0..8 {
+                let (dx, dy) = [(0,-15),(11,-11),(15,0),(11,11),(0,15),(-11,11),(-15,0),(-11,-11)][a];
+                scr_circle(x + 24 + dx, y + 24 + dy, 4, DIM, 255);
+            }
+            scr_circle(x + 24, y + 24, 12, DIM, 255);
+            scr_circle(x + 24, y + 24, 5, 0x3A3A42, 255);
         }
     }
 }
@@ -891,7 +920,7 @@ fn draw_dock(st: &GuiState) {
     reset_clip();
     scr_shadow(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24);
     scr_glass(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24, 209);
-    let labels = ["Terminal", "Files", "ParsaLang", "Help"];
+    let labels = ["Terminal", "Files", "ParsaLang", "Settings"];
     for i in 0..4 {
         let (x, y, w, h) = dock_icon_rect(i);
         let hover = st.cursor_x >= x - 4 && st.cursor_x < x + w + 4
@@ -901,7 +930,7 @@ fn draw_dock(st: &GuiState) {
         let running = match i {
             0 | 2 => st.terminal_open(),
             1 => st.windows.iter().any(|win| win.kind == WinKind::Viewer),
-            _ => false,
+            _ => st.windows.iter().any(|win| win.kind == WinKind::Settings),
         };
         if running {
             scr_circle(x + 24, DOCK_Y + DOCK_H - 7, 3, TEXT, 255);
@@ -938,36 +967,30 @@ fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
                     serial_line("[gui]", "dock terminal");
                     // open_terminal needs &mut state; inline its logic.
                     if st.terminal_open() {
-                        if let Some(id) = st.windows.iter()
-                            .find(|w| w.kind == WinKind::Terminal).map(|w| w.id)
+                        if let Some(w) = st.windows.iter_mut()
+                            .find(|w| w.kind == WinKind::Terminal)
                         {
-                            if st.focused_id() == Some(id) {
-                                if let Some(win) = st.find_mut(id) {
-                                    win.minimized = true;
-                                }
-                                serial_line("[gui]", &format!("minimize terminal (id {})", id));
-                            } else {
-                                st.raise(id);
-                            }
+                            w.minimized = false;
+                            let id = w.id;
+                            st.raise(id);
                         }
                     } else {
                         let id = st.alloc_id();
                         st.windows.push(Window {
                             id, kind: WinKind::Terminal,
                             title: String::from("Terminal - ParsaOS shell"),
-                            path: String::new(), minimized: false,
-                            x: 36, y: 58, w: 620, h: 470,
+                            path: String::new(), x: 36, y: 58, w: 620, h: 470, minimized: false,
                         });
                         serial_line("[gui]", &format!("open terminal (id {})", id));
                     }
                 }
                 1 => {
                     serial_line("[gui]", "dock files");
-                    dock_open_viewer(st, "/notes/fa.txt");
+                    st.open_viewer("/notes/fa.txt");
                 }
                 _ => {
-                    serial_line("[gui]", "dock help");
-                    dock_open_viewer(st, "/readme");
+                    serial_line("[gui]", "dock settings");
+                    st.open_settings();
                 }
             }
             mark_dirty();
@@ -977,28 +1000,6 @@ fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
     serial_line("[gui]", "dock click");
     mark_dirty();
     true
-}
-
-/// Reopen a docked viewer, or minimize it when its matching document is
-/// already focused. A different document always retargets and raises it.
-fn dock_open_viewer(st: &mut GuiState, path: &str) {
-    let full = crate::ramfs::normalize(path);
-    let focused = st.focused_id();
-    if let Some(id) = st
-        .windows
-        .iter()
-        .find(|w| w.kind == WinKind::Viewer && w.path == full)
-        .map(|w| w.id)
-    {
-        if focused == Some(id) {
-            if let Some(win) = st.find_mut(id) {
-                win.minimized = true;
-            }
-            serial_line("[gui]", &format!("minimize viewer (id {})", id));
-            return;
-        }
-    }
-    st.open_viewer(path);
 }
 
 /// Draw one line shaped + bidi-ordered between `left` and `right`
@@ -1127,6 +1128,71 @@ fn draw_viewer(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: 
     }
 }
 
+/// Settings window (m21): wallpaper hue swatches, keyboard layout
+/// toggle, about. Click regions mirror settings_click().
+fn draw_settings(st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
+    scr_rrect(cx0, cy0, cx1 - cx0, cy1 - cy0, 14, 0x000000, 96);
+    let x = win.x + 40;
+    scr_text(x, cy0 + 36, TEXT, "Wallpaper - پس‌زمینه");
+    let swatches = [(0x0E5A6E, "Teal"), (0xB3541E, "Sunset"), (0x1E7A46, "Forest")];
+    for (i, (col, label)) in swatches.iter().enumerate() {
+        let sx = x + i as i32 * 110;
+        let sy = cy0 + 52;
+        scr_rrect(sx, sy, 88, 52, 12, *col, 255);
+        if st.wall_hue == i as u32 {
+            scr_rframe(sx - 3, sy - 3, 94, 58, 14, 0xFFFFFF, 220);
+        }
+        scr_text_s(sx + 8, sy + 76, MUTED, label, 1, 2);
+    }
+    let ly = cy0 + 150;
+    scr_text(x, ly, TEXT, "Keyboard layout - چیدمان صفحه‌کلید");
+    let fa = unsafe { SHELL_FA };
+    scr_rrect(x, ly + 14, 240, 46, 14, 0x2A2E3E, 255);
+    scr_rframe(x, ly + 14, 240, 46, 14, 0xFFFFFF, 60);
+    scr_text(x + 20, ly + 46, TEXT, if fa { "فارسی · FA" } else { "English · EN" });
+    scr_text_s(x + 260, ly + 44, MUTED, "click to toggle / Alt+Shift", 1, 2);
+    let ay = ly + 104;
+    scr_text(x, ay, TEXT, "About - درباره");
+    scr_text_s(x, ay + 30, MUTED, "ParsaOS - multi-arch OS, Persian-first, GPL-3.0", 1, 2);
+    scr_text_s(x, ay + 54, MUTED, "ARM64 + x86_64 - ParsaLang - compat profiles", 1, 2);
+}
+
+/// Settings content click (m21). Returns true if handled.
+fn settings_click(st: &mut GuiState, win_id: u32, x: i32, y: i32) -> bool {
+    let Some(win) = st.find(win_id) else { return false };
+    if win.kind != WinKind::Settings {
+        return false;
+    }
+    let (wx, wy) = (win.x, win.y);
+    let cy0 = wy + TITLE_H + 4;
+    // Wallpaper swatches.
+    for i in 0..3i32 {
+        let sx = wx + 40 + i * 110;
+        let sy = cy0 + 52;
+        if x >= sx && x < sx + 88 && y >= sy && y < sy + 52 {
+            st.wall_hue = i as u32;
+            let wall = WALL_ADDR.load(Ordering::Relaxed) as usize;
+            if wall != 0 {
+                make_wallpaper(wall, st.wall_hue);
+            }
+            serial_line("[gui]", &format!("settings wallpaper hue {}", i));
+            mark_dirty();
+            return true;
+        }
+    }
+    // Layout toggle button.
+    let ly = cy0 + 150;
+    if x >= wx + 40 && x < wx + 280 && y >= ly + 14 && y < ly + 60 {
+        unsafe {
+            SHELL_FA = !SHELL_FA;
+            serial_line("[gui]", if SHELL_FA { "settings layout FA" } else { "settings layout EN" });
+        }
+        mark_dirty();
+        return true;
+    }
+    false
+}
+
 fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     reset_clip();
     scr_shadow(win.x, win.y, win.w, win.h, WIN_RAD);
@@ -1135,24 +1201,18 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     if focused {
         scr_rframe(win.x, win.y, win.w, win.h, WIN_RAD, 0xFFFFFF, 56);
     }
-    // Titlebar: app icon chip + title left, minimize and close right.
+    // Titlebar: app icon chip + title left, orange close right.
     let (chip, glyph) = match win.kind {
         WinKind::Terminal => (0x1C1C22, ">"),
         WinKind::Viewer => (0x0A84FF, "F"),
+        WinKind::Settings => (0x3A3A42, "S"),
     };
     scr_rrect(win.x + 16, win.y + 10, 28, 28, 8, chip, 255);
     scr_rframe(win.x + 16, win.y + 10, 28, 28, 8, 0xFFFFFF, 40);
     let gw = text_width(glyph);
     scr_text(win.x + 16 + (28 - gw) / 2, win.y + 32,
              if win.kind == WinKind::Terminal { SUCCESS } else { TEXT }, glyph);
-    set_clip(win.x + 56, win.y + 8, win.x + win.w - 82, win.y + TITLE_H - 4);
     scr_text(win.x + 56, win.y + 32, if focused { TEXT } else { MUTED }, &win.title);
-    reset_clip();
-    let mcx = win.x + win.w - 58;
-    let mcy = win.y + TITLE_H / 2;
-    let min_hover = (st.cursor_x - mcx).abs() <= 14 && (st.cursor_y - mcy).abs() <= 14;
-    scr_circle(mcx, mcy, if min_hover { 13 } else { 12 }, 0x565660, 255);
-    scr_rect(mcx - 5, mcy - 1, 10, 2, TEXT);
     // Close: orange circle with x (justOS CTL_CLOSE), hit area unchanged.
     let ccx = win.x + win.w - 24;
     let ccy = win.y + TITLE_H / 2;
@@ -1160,6 +1220,11 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     scr_circle(ccx, ccy, if hover { 13 } else { 12 }, CLOSE_ORANGE, 255);
     scr_line(ccx - 4, ccy - 4, ccx + 3, ccy + 3, 2, TEXT, 255);
     scr_line(ccx + 3, ccy - 4, ccx - 4, ccy + 3, 2, TEXT, 255);
+    // Minimize: yellow circle left of close (m21); dock restores.
+    let mcx = ccx - 34;
+    let mhover = (st.cursor_x - mcx).abs() <= 14 && (st.cursor_y - ccy).abs() <= 14;
+    scr_circle(mcx, ccy, if mhover { 13 } else { 12 }, 0xFFD60A, 255);
+    scr_line(mcx - 4, ccy, mcx + 3, ccy, 2, 0x10121A, 255);
     // Title separator.
     for xx in win.x + 16..win.x + win.w - 16 {
         scr_blend255(xx, win.y + TITLE_H - 1, 0xFFFFFF, 22);
@@ -1173,6 +1238,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
     match win.kind {
         WinKind::Terminal => draw_terminal(st, win, cx0, cy0, cx1, cy1),
         WinKind::Viewer => draw_viewer(st, win, cx0, cy0, cx1, cy1),
+        WinKind::Settings => draw_settings(st, win, cx0, cy0, cx1, cy1),
     }
     reset_clip();
 }
@@ -1303,17 +1369,26 @@ fn on_mouse_down(st: &mut GuiState) {
         mark_dirty();
         return;
     };
-    let (name, close, minimize, titlebar, off_x, off_y) = {
+    let (name, close, titlebar, off_x, off_y, min) = {
         let w = st.find(id).unwrap();
         (
             w.kind.name(),
             w.close_hit(x, y),
-            w.minimize_hit(x, y),
             w.titlebar(x, y),
             x - w.x,
             y - w.y,
+            w.min_hit(x, y),
         )
     };
+    if min {
+        if let Some(w) = st.find_mut(id) {
+            w.minimized = true;
+        }
+        st.drag = None;
+        serial_line("[gui]", &format!("minimize {} (id {})", name, id));
+        mark_dirty();
+        return;
+    }
     if close {
         if let Some(pos) = st.windows.iter().position(|w| w.id == id) {
             st.windows.remove(pos);
@@ -1323,17 +1398,11 @@ fn on_mouse_down(st: &mut GuiState) {
         mark_dirty();
         return;
     }
-    if minimize {
-        if let Some(win) = st.find_mut(id) {
-            win.minimized = true;
-        }
-        st.drag = None;
-        serial_line("[gui]", &format!("minimize {} (id {})", name, id));
-        mark_dirty();
-        return;
-    }
     st.raise(id);
     serial_line("[gui]", &format!("focus {} (id {})", name, id));
+    if settings_click(st, id, x, y) {
+        return;
+    }
     if titlebar {
         st.drag = Some(Drag { id, off_x, off_y });
         serial_line("[gui]", &format!("drag start {} at ({}, {})", name, x, y));

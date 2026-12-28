@@ -999,6 +999,17 @@ mod tests {
     }
 
     #[test]
+    fn zstd_deb_top_level_and_bounds() {
+        let members = parse_ar(DEB_ZST).unwrap();
+        let data = members.iter().find(|m| m.name == "data.tar.zst").unwrap().data;
+        let top_level = inspect(data).unwrap();
+        assert_eq!(top_level.format, "tar.zst");
+        assert!(!top_level.entries.is_empty());
+        assert!(decode_zstd(data, 1).is_err(), "decoded output cap must be enforced");
+        assert!(decode_zstd(b"not a zstd frame", MAX_TAR).is_err());
+    }
+
+    #[test]
     fn deb_corrupt_xz_and_unsupported_compression() {
         // Corrupt xz payload: honest xz error, not a tar error.
         let mut deb = b"!<arch>\n".to_vec();

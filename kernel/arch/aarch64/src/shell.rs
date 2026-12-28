@@ -90,7 +90,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  parsa [file]     run ParsaLang demo or .pbc file",
                 "  run <file> [..]  run .pbc or Linux ELF from ramfs",
                 "  file <name>      detect format + compat profile",
-                "  pkg list <file>  inspect .deb/.tar.gz/.tar.xz/.tar package",
+                "  pkg list <file>  inspect .deb/.tar.gz/.tar.xz/.tar.zst/.tar package",
                 "  install <file>   install package under /apps/<name>/",
                 "                   resolves Depends from /var/cache/parsa/debs/",
                 "  uname / uptime   system info",
@@ -225,7 +225,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "pkg" => {
             let path = rest.strip_prefix("list ").map(|s| s.trim()).unwrap_or("");
             if path.is_empty() {
-                shell_out("usage: pkg list <file.deb|file.tar.gz|file.tar.xz|file.tar>");
+                shell_out("usage: pkg list <file.deb|file.tar.gz|file.tar.xz|file.tar.zst|file.tar>");
             } else if let Some(bytes) = fs.read(path) {
                 let bytes = bytes.to_vec();
                 match crate::pkg::inspect(&bytes) {
@@ -238,7 +238,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
         }
         "install" => {
             if rest.is_empty() {
-                shell_out("usage: install <file.deb|file.tar.gz|file.tar.xz|file.tar>");
+                shell_out("usage: install <file.deb|file.tar.gz|file.tar.xz|file.tar.zst|file.tar>");
             } else {
                 match install_from_cache(fs, rest) {
                     Ok((packages, files)) => shell_out(&format!("install ok: {} packages, {} files", packages, files)),
@@ -303,6 +303,8 @@ fn pkg_stem(path: &str) -> String {
     let stem = base
         .strip_suffix(".tar.gz")
         .or_else(|| base.strip_suffix(".tar.xz"))
+        .or_else(|| base.strip_suffix(".tar.zst"))
+        .or_else(|| base.strip_suffix(".tar.zstd"))
         .or_else(|| base.strip_suffix(".tgz"))
         .or_else(|| base.strip_suffix(".txz"))
         .or_else(|| base.strip_suffix(".deb"))
@@ -349,7 +351,9 @@ fn install_from_cache(fs: &mut crate::ramfs::Ramfs, requested: &str) -> Result<(
     }
     let order = crate::pkg::resolve_order(&packages, 0, &installed)?;
 
+    const MAX_STAGED_PAYLOAD: usize = 4 * 1024 * 1024;
     let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut staged_bytes = 0usize;
     let mut status_add = Vec::new();
     let mut infos = Vec::new();
     for &index in &order {
@@ -364,6 +368,14 @@ fn install_from_cache(fs: &mut crate::ramfs::Ramfs, requested: &str) -> Result<(
         let extracted = crate::pkg::extract(bytes, &mut |relative, data| {
             package_files.push((format!("{}/{}", prefix, relative), data.to_vec()));
         })?;
+        let package_bytes = package_files.iter().try_fold(0usize, |total, (_, data)| {
+            total.checked_add(data.len()).ok_or_else(|| String::from("package payload size overflow"))
+        })?;
+        staged_bytes = staged_bytes.checked_add(package_bytes)
+            .ok_or_else(|| String::from("staged payload size overflow"))?;
+        if staged_bytes > MAX_STAGED_PAYLOAD {
+            return Err(String::from("resolved package payloads exceed 4 MiB install limit"));
+        }
         if let Some(control) = extracted.control.clone() { status_add.push(control); }
         infos.push((info, prefix));
         staged.extend(package_files);

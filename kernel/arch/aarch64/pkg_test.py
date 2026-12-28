@@ -4,15 +4,16 @@
 Boots ParsaOS, drives the shell via QMP sendkey, asserts serial:
   - `pkg list /hello-parsa.deb` shows control metadata + entries
   - `install /hello-parsa.deb` extracts under /apps/hello-parsa/,
-    installed readme cats, installed ELF runs
+    installed ParsaLang source and readme are present, dependency status is recorded
   - `pkg list /hello-tar.tar.gz` refuses ../evil.txt + symlink
   - `install /hello-tar.tar.gz` extracts safe files only;
     /evil.txt and the symlink do not exist afterwards
   - milestone 23: `pkg list`/`install /hello-parsa-xz.deb`
     (control.tar.xz + data.tar.xz) extracts under
-    /apps/hello-parsa-xz/, readme cats, installed ELF runs
+    /apps/hello-parsa-xz/, readme and source files are present
   - `pkg list`/`install /hello-tar.tar.xz` extracts the xz
     tarball, readme-xz.txt cats
+  - M24: zstd control/data members and a top-level .tar.zst install
 Saves docs/screenshot-m19.png.
 """
 import os
@@ -80,6 +81,8 @@ def main():
         command("pkg list /hello-tar.tar.xz")
         command("install /hello-tar.tar.xz")
         command("cat /apps/hello-tar/hello-tar/readme-xz.txt")
+        command("install /hello-tar.tar.zst")
+        command("cat /apps/hello-tar/hello-tar/readme-zst.txt")
         command("echo shell-alive-after-pkg")
         time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
@@ -99,7 +102,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 19 files seeded",
+        "ramfs: 20 files seeded",
         "[shell] package format: deb",
         "[shell]   Package: hello-parsa 1.0 (arm64)",
         "Depends: parsa-runtime (>= 1.0)",
@@ -119,10 +122,13 @@ def main():
         "[shell]   Package: hello-parsa-xz 1.0 (arm64)",
         "[shell] package format: deb",
         "hello-parsa-zst.parsa",
-        "under /apps/hello-parsa-xz",
+        "install prefix: /apps/hello-parsa-xz",
         "hello-parsa-xz 1.0 - installed from a .deb on ParsaOS (M23).",
         "[shell] package format: tar.xz",
+        "[shell] package format: tar.zst",
+        "install prefix: /apps/hello-tar",
         "hello-tar-xz: unpacked from hello-tar.tar.xz on ParsaOS (M23).",
+        "hello-tar-zst: unpacked from hello-tar.tar.zst on ParsaOS (M24).",
         "[shell] shell-alive-after-pkg",
         "tick ",
     ]

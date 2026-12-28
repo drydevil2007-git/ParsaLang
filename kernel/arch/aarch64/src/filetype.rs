@@ -25,6 +25,7 @@ pub(crate) enum Kind {
     Ar,
     Gzip,
     Xz,
+    Zstd,
     Tar,
     Text,
     Unknown,
@@ -200,6 +201,15 @@ pub(crate) fn detect(path: &str, b: &[u8]) -> Detection {
             "xz compressed data"
         };
         return det(Kind::Xz, what.into(), "archive-extract");
+    }
+    if b.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let lower = path.to_ascii_lowercase();
+        let what = if lower.ends_with(".tar.zst") || lower.ends_with(".tar.zstd") || lower.ends_with(".tzst") {
+            "zstd-compressed tar archive (.tar.zst)"
+        } else {
+            "zstd compressed data"
+        };
+        return det(Kind::Zstd, what.into(), "archive-extract");
     }
     // ustar magic at offset 257 in the first 512-byte tar block.
     if b.len() >= 512 && (b[257..262] == *b"ustar") {

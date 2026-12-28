@@ -161,6 +161,10 @@ impl Ramfs {
             "/hello-parsa-zst.deb",
             include_bytes!("../../../../apps/packages/hello-parsa-zst.deb"),
         );
+        self.put(
+            "/hello-tar.tar.zst",
+            include_bytes!("../../../../apps/packages/hello-tar.tar.zst"),
+        );
         // Resolver fixture: dependencies install only from this explicit local cache.
         self.put(
             "/var/cache/parsa/debs/parsa-runtime_1.0_all.deb",

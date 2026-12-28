@@ -44,6 +44,11 @@ import lzma
 import os
 import tarfile
 
+try:
+    from compression import zstd as zstd_codec
+except ImportError:
+    zstd_codec = None
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT = os.path.join(ROOT, "apps", "packages")
 
@@ -87,6 +92,8 @@ def tar_zst(entries):
     the kernel still uses zstd-codec for ordinary compressed frames.
     """
     payload = tar_bytes(entries)
+    if zstd_codec is not None:
+        return zstd_codec.compress(payload, level=10)
     size = len(payload)
     if size <= 255:
         descriptor, fcs = 0x20, bytes([size])
@@ -178,6 +185,16 @@ def build_tarball():
     ])
 
 
+def build_tarball_zstd():
+    readme = (
+        "hello-tar-zst: unpacked from hello-tar.tar.zst on ParsaOS (M24).\n"
+        "This archive is a zstd frame and must install under /apps.\n"
+    ).encode()
+    return tar_zst([
+        ("hello-tar/readme-zst.txt", readme, 0o644, tarfile.REGTYPE, ""),
+    ])
+
+
 def build_tarball_xz():
     readme = (
         "hello-tar-xz: unpacked from hello-tar.tar.xz on ParsaOS (M23).\n"
@@ -197,6 +214,7 @@ def main():
                        ("hello-parsa-zst.deb", build_deb_zst()),
                        ("hello-tar.tar.gz", build_tarball()),
                        ("hello-tar.tar.xz", build_tarball_xz()),
+                       ("hello-tar.tar.zst", build_tarball_zstd()),
                        ("parsa-runtime_1.0_all.deb", build_runtime_deb())]:
         path = os.path.join(OUT, name)
         with open(path, "wb") as f:

@@ -15,7 +15,8 @@ files keep their attribution headers and are listed here:
 
 ## Fonts
 
-The glyph atlas in `kernel/arch/aarch64/src/font_fa.rs` is generated
+The glyph atlas in `kernel/arch/aarch64/src/font_fa.rs` and its chunk
+modules under `kernel/arch/aarch64/src/font_fa/` is generated
 by `tools/gen_font.py`, which renders bitmaps from two fonts under
 the **SIL Open Font License, Version 1.1** (OFL-1.1):
 

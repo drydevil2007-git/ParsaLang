@@ -13,6 +13,16 @@ files keep their attribution headers and are listed here:
 | `kernel/text/rtl.rs` | `system/libs/justgfx/src/rtl.rs` | Removed the justOS font-atlas dependency (`crate::extra::Extra` / `LETTERS`); `ours()` made public; upstream `rtl_cases.txt` test replaced with self-contained tests; shaping/bidi logic otherwise unchanged |
 | `kernel/input/keymap_fa.rs` | `system/kernel/src/dev/keymap.rs` | Extracted only the Persian ISIRI 9147 tables (`FA`, `FA_LETTERS`, `COMMON`) as data; no driver/translate logic. The Fa layout was originally contributed to justOS by Diti (justOS PR #28) |
 
+## Design
+
+The desktop look (milestone 17) follows justOS's published design
+language (`docs/design.md` in justOS): glass surfaces and their
+colours/opacities (#10121A glass, white/muted text, success green,
+orange close control), corner radii, and the floating dynamic bar.
+Design tokens and layout ideas are borrowed from justOS
+(GPL-3.0-or-later, see above); the rendering code in
+`kernel/arch/aarch64/src/gui.rs` is ParsaOS's own.
+
 ## Fonts
 
 The glyph atlas in `kernel/arch/aarch64/src/font_fa.rs` and its chunk

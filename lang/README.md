@@ -1,15 +1,34 @@
-# ParsaLang (working name) — the ParsaOS app language, prototype
+# ParsaLang (working name) — the ParsaOS app language
 
 > **Name status:** "ParsaLang" and the `.parsa` file extension are a
 > *working name* chosen for this prototype. Diti decides the real name;
 > renaming later is a find-and-replace. The OS stays ParsaOS either way.
 
-This is **Milestone 12**: a host-side, tree-walking interpreter in Rust
-(`src/lexer.rs` → `src/parser.rs` → `src/interp.rs`, no dependencies) that
-pins down the core language from the hybrid decision in
-[`DESIGN.md`](DESIGN.md) — simple scripting feel, Rust-like safety
-underneath, Persian/RTL first-class — before we invest in a compiler or
-the declarative UI layer.
+Two engines live in this crate (no dependencies):
+
+- **Milestone 12** — a host-side, tree-walking interpreter
+  (`src/lexer.rs` → `src/parser.rs` → `src/interp.rs`) that pins down
+  the core language from the hybrid decision in
+  [`DESIGN.md`](DESIGN.md) — simple scripting feel, Rust-like safety
+  underneath, Persian/RTL first-class. This README's grammar/feature
+  sections below describe it.
+- **Milestone 15** — the `parsac` compiler (`src/pbc/`) turning
+  `.parsa` source into compact `PBC1` bytecode, plus a reference host
+  VM; the same bytecode runs inside ParsaOS on the no_std VM in
+  `kernel/arch/aarch64/src/vm.rs` (shell command `parsa`). See
+  "Milestone 15: compiler + bytecode VM" below.
+
+**Integration choice (M13–M15 merge):** the compiler was integrated
+*alongside*, not instead of, the interpreter. They are separate
+frontends covering overlapping subsets — the interpreter is richer
+(floats, arrays, closures, `for`, `&&`/`||`, type annotations, `//`
+comments, multi-arg `print`), the compiled subset is what the
+in-kernel VM executes (ints/bools/strings, functions + recursion,
+`if/else`, `while`, `#` comments, `print(expr)` statements). A
+program using only the common core (e.g. `examples/hello.parsa`)
+runs on both; `examples/counter.parsa` is the interpreter version
+and `examples/counter_pbc.parsa` its compiled-subset counterpart.
+Unifying them on one AST/frontend is future work.
 
 ## Run it
 
@@ -19,7 +38,8 @@ cargo run -- examples/counter.parsa     # run a program file
 cargo run -- examples/greeting.parsa    # Persian identifiers + digits
 cargo run -- -e 'print("سلام", 6 * 7)'  # one-liner
 cargo run                               # REPL (multi-line blocks work)
-cargo test                              # lexer/parser/evaluator + examples
+cargo test                              # interpreter + compiler/VM + examples
+cargo run --bin parsac -- examples/hello.parsa --run   # compile to PBC1 + run
 ```
 
 ## A taste
@@ -132,12 +152,44 @@ string     = '"' { char | escape | "{" expr "}" } '"' ;
 
 - Declarative UI (`app`, `view`, `column`, `button`, reactive `state`)
 - Static type checking and inference (annotations are runtime-checked)
-- AOT compilation / bytecode VM; running on ParsaOS itself (needs the
-  userspace + GUI milestones to meet it)
+- AOT compilation (bytecode VM + running on ParsaOS landed in M15, below)
 - Modules/imports, packages, structs/records, pattern matching
 - Errors as values (`Result`-style), string methods, maps/dictionaries
 - Persian keyword aliases, input/file/network builtins (capability-gated
   on the OS, per DESIGN.md non-negotiables)
+
+## Milestone 15: compiler + bytecode VM
+
+`parsac <input.parsa> [-o output.pbc] [--run]` (default output: input
+path with `.pbc`). Language subset: `let`/`state` variables
+(top-level = globals, in functions/blocks = local slots), `fn` with
+recursion and `return`, assignment, `if/else` (incl. `else if`),
+`while`, `print(expr)`, expression statements; integers (ASCII or
+Persian ۰-۹/Arabic-Indic ٠-٩ digits), booleans, UTF-8 strings with
+`\n \t \" \\ \{ \}` escapes and `{expr}` interpolation,
+`+ - * / %`, comparisons, unary `-`/`!`, string concatenation with
+`+`; Persian identifiers; `#` line comments. Not in the compiled
+subset yet: declarative `app`/`view` UI, arrays, closures, floats,
+static type inference, Persian keyword aliases, AOT.
+
+- `src/pbc/lexer.rs`, `src/pbc/parser.rs` — tokens + recursive-descent AST.
+- `src/pbc/compiler.rs` — AST → `PBC1` bytecode (`src/pbc/bytecode.rs`
+  has the opcode/format table).
+- `src/pbc/vm.rs` — reference host VM used by the tests.
+- `src/bin/parsac.rs` — the compiler CLI.
+- `examples/hello.parsa` / `examples/hello.pbc` — sample app compiled
+  and committed so the kernel can `include_bytes!` it; a test asserts
+  the checked-in `.pbc` matches a fresh compile.
+- `examples/counter_pbc.parsa` — `state`/`while`/function sample for
+  the compiled subset.
+- `tests/lang_tests.rs` — compiler + reference VM tests.
+
+The in-kernel VM (`kernel/arch/aarch64/src/vm.rs`) is memory-safe by
+construction: no raw pointers or memory opcodes, bounded operand
+stack (256), validated locals/globals/string/function indices,
+1,000,000-instruction budget, 64 KiB output cap, all bytecode reads
+bounds-checked. `make test-parsa` in `kernel/arch/aarch64/` verifies
+it in QEMU (screenshot `docs/screenshot-m15.png`).
 
 ## Layout
 
@@ -145,10 +197,14 @@ string     = '"' { char | escape | "{" expr "}" } '"' ;
 - `src/ast.rs` — AST, every node carries line/column
 - `src/parser.rs` — recursive-descent parser
 - `src/interp.rs` — tree-walking evaluator, scopes, closures, builtins
-- `src/main.rs` — CLI: file / `-e` / stdin / REPL
-- `src/lib.rs` — `run_source()` embedding API (used by the tests)
-- `examples/*.parsa` — runnable examples, outputs asserted in tests
-- `tests/integration.rs` — end-to-end language tests
+- `src/main.rs` — interpreter CLI: file / `-e` / stdin / REPL
+- `src/bin/parsac.rs` — M15 compiler CLI
+- `src/pbc/` — M15 lexer/parser/compiler/bytecode/reference VM
+- `src/lib.rs` — `run_source()` (interpreter) + `compile`/`run_bytes`
+  (M15) embedding APIs, used by the tests
+- `examples/*.parsa` (+ `hello.pbc`) — runnable examples, outputs asserted
+- `tests/integration.rs` — interpreter end-to-end tests
+- `tests/lang_tests.rs` — compiler/VM tests
 
 ## Next steps (proposed)
 
@@ -158,4 +214,5 @@ string     = '"' { char | escape | "{" expr "}" } '"' ;
 3. Structs + errors-as-values; modules.
 4. Declarative UI syntax (`app`/`view`) parsed to an AST the future GUI
    can render — first on the host, then on ParsaOS userspace.
-5. Bytecode VM or AOT backend once the language surface settles.
+5. Unify the interpreter and compiler frontends; AOT backend once
+   the language surface settles.

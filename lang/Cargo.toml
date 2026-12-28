@@ -2,11 +2,15 @@
 name = "parsalang"
 version = "0.1.0"
 edition = "2021"
-description = "ParsaLang (working name) — prototype interpreter for the ParsaOS app language"
+description = "ParsaLang (working name) — interpreter + PBC1 bytecode compiler for the ParsaOS app language"
 license = "GPL-3.0-or-later"
 
 [[bin]]
 name = "parsalang"
 path = "src/main.rs"
+
+[[bin]]
+name = "parsac"
+path = "src/bin/parsac.rs"
 
 [dependencies]

@@ -617,7 +617,7 @@ pub(crate) fn handle_syscall(frame: u64) -> u64 {
                 if !copy_from_user(&mut buf[..len as usize], ptr) {
                     set_ret((-14i64) as u64); // -EFAULT
                 } else {
-                    let mut uart = Uart;
+                    let uart = Uart;
                     for &b in &buf[..len as usize] {
                         if b == b'\n' {
                             uart.putc(b'\r');

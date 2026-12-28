@@ -249,13 +249,13 @@ pub extern "C" fn kernel_main() -> ! {
 
     unsafe {
         for i in 0..32 {
-            IDT[i].set(fault_stub as u64);
+            IDT[i].set(fault_stub as *const () as u64);
         }
-        IDT[32].set(timer_stub as u64);
-        IDT[33].set(desktop::kbd_stub as u64);
+        IDT[32].set(timer_stub as *const () as u64);
+        IDT[33].set(desktop::kbd_stub as *const () as u64);
         #[repr(C, packed)]
         struct IdtPtr { limit: u16, base: u64 }
-        let ptr = IdtPtr { limit: (core::mem::size_of_val(&IDT) - 1) as u16, base: core::ptr::addr_of!(IDT) as u64 };
+        let ptr = IdtPtr { limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16, base: core::ptr::addr_of!(IDT) as u64 };
         asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack));
 
         // PIC remap: IRQ0-7 -> 32-39, IRQ8-15 -> 40-47; unmask IRQ0 only

@@ -22,7 +22,6 @@ static HELLO_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/hello.e
 /// Image buffer sections are mapped into (SizeOfImage must fit).
 static mut IMAGE: [u8; 64 * 1024] = [0; 64 * 1024];
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
-static mut SAVED_RSP: u64 = 0;
 
 global_asm!(r#"
     .section .text
@@ -185,9 +184,9 @@ pub(crate) fn run_pe(bytes: &[u8], name: &str) -> Result<i32, &'static str> {
                 };
                 let fname = core::str::from_utf8(&name_buf[..name_len]).unwrap_or("?");
                 let stub: u64 = match fname {
-                    "WriteConsoleA" => write_console_a as u64,
-                    "GetStdHandle" => get_std_handle as u64,
-                    "ExitProcess" => pe_exit_stub as u64,
+                    "WriteConsoleA" => write_console_a as *const () as u64,
+                    "GetStdHandle" => get_std_handle as *const () as u64,
+                    "ExitProcess" => pe_exit_stub as *const () as u64,
                     _ => {
                         kprintln!("[pe] unsupported import {}!{}", dll, fname);
                         return Err("unsupported Win32 import");

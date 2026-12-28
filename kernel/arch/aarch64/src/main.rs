@@ -1,4 +1,4 @@
-//! ParsaOS aarch64 kernel bring-up — milestone 11: ramfs + shell.
+//! ParsaOS aarch64 kernel — milestones 13-15: GUI, virtio-blk/ParsaFS, ParsaLang VM.
 //! Milestones 1-4: boot, exception vectors, GICv2, generic timer,
 //! EL1 MMU (identity map + high-VA page), frame allocator, ramfb
 //! framebuffer with a bitmap font (Latin + Persian «پارسا»).
@@ -29,12 +29,21 @@
 //! Milestone 11 adds a heap-backed in-memory filesystem (ramfs:
 //! BTreeMap path -> contents, one level of directories) and a
 //! framebuffer shell running as its own kernel task: the keyboard
-//! IRQ decoder now only pushes decoded characters into a ring
-//! buffer, the shell task consumes them (prompt, line editing,
-//! help/echo/ls/cat/write/touch/uname/uptime/clear), renders shaped
-//! Persian output in a scrolling terminal panel, and mirrors every
-//! line to serial with a [shell] prefix. The old one-line input echo
-//! panel is replaced by this terminal (see framebuffer_init).
+//! IRQ decoder only pushes decoded characters into a ring buffer,
+//! the shell task consumes them and mirrors every line to serial
+//! with a [shell] prefix.
+//! Milestone 13 adds a backbuffered GUI desktop (gui.rs): draggable
+//! / focusable / closable windows, the shell in a terminal window,
+//! a Persian/English file viewer, topbar with layout/focus/sched
+//! counters/tick. It supersedes the milestone-8 click button and
+//! the fixed milestone-11 terminal panel; scheduler, EL0 userspace
+//! and the shell task keep running underneath. Milestone 14 adds a
+//! polled virtio-blk driver + ParsaFS whole-ramfs snapshot
+//! (blk.rs): `sync` persists files, boot restores them. Milestone
+//! 15 adds the ParsaLang PBC1 bytecode VM (vm.rs); the shell
+//! command `parsa` runs the embedded hello.pbc app. M13-M15 were
+//! integrated from a parallel PR stack onto this modular kernel
+//! (see gui.rs/ramfs.rs module docs for the merge choices).
 #![no_std]
 #![no_main]
 
@@ -64,6 +73,10 @@ mod gic_timer;
 mod sched;
 mod user;
 mod input;
+mod ramfs;
+mod blk;
+mod gui;
+mod vm;
 mod shell;
 mod handlers;
 
@@ -77,6 +90,7 @@ use sched::*;
 use user::*;
 use input::*;
 use shell::*;
+#[allow(unused_imports)] // exception entry points are called from asm stubs
 use handlers::*;
 
 use core::arch::{asm, global_asm};
@@ -118,7 +132,7 @@ _start:
 pub extern "C" fn kernel_main() -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "ParsaOS aarch64: hello from ARM64");
-    let _ = writeln!(uart, "  milestone 11: ramfs + framebuffer shell (QEMU virt)");
+    let _ = writeln!(uart, "  milestones 13-15: GUI + virtio-blk/ParsaFS + ParsaLang VM (QEMU virt)");
     let _ = writeln!(uart, "  CurrentEL = EL{}", current_el());
     let _ = writeln!(uart, "  MPIDR_EL1 = {:#018x}", mpidr());
     let _ = writeln!(uart, "  MIDR_EL1  = {:#018x}", midr());
@@ -176,14 +190,16 @@ pub extern "C" fn kernel_main() -> ! {
             gic_enable_spi(dev.intid);
         }
     }
-    // Milestone 11: seed ramfs, set up shell state, draw terminal.
-    ramfs_init(&mut uart);
+    // Milestone 14: polled block device (no GIC SPI; ParsaFS
+    // snapshots are synchronous). Then seed ramfs and restore any
+    // ParsaFS snapshot over it, set up shell state, and bring up
+    // the milestone-13 desktop (terminal + viewer windows).
+    blk::init(&mut uart);
+    ramfs::ramfs_init(&mut uart);
     shell_init_state();
-    fb_draw_shell();
-    fb_draw_button();
-    cursor_hide();
-    draw_coords_inner();
-    cursor_show();
+    if !gui::init(&mut uart) {
+        let _ = writeln!(uart, "  gui: init failed, continuing headless (serial only)");
+    }
     let freq = timer_init();
     let _ = writeln!(
         uart,
@@ -212,7 +228,7 @@ pub extern "C" fn kernel_main() -> ! {
     // preempted like any other, and its loop below is the input
     // poll safety net between wfi wakeups.
     unsafe { asm!("msr DAIFClr, #2") };
-    let _ = writeln!(uart, "  IRQs unmasked, idle task: ticks + shell keys + mouse (wfi)");
+    let _ = writeln!(uart, "  IRQs unmasked, desktop running: ticks + shell keys + mouse (wfi)");
 
     loop {
         // IRQ is the fast path; poll after every wakeup (tick, key or
@@ -223,6 +239,8 @@ pub extern "C" fn kernel_main() -> ! {
         input_poll(false);
         input_poll(true);
         unsafe { asm!("msr DAIFClr, #2") };
+        // Repaint the desktop if tick/mouse/shell marked it dirty.
+        gui::render_if_dirty();
         unsafe { asm!("wfi") };
     }
 }

@@ -91,7 +91,9 @@ pub extern "C" fn irq_handler(frame_sp: u64) -> u64 {
         if ticks % TIMER_HZ == 0 {
             // Whole second: the pre-m9 1s tick, status bar + serial.
             let n = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-            fb_draw_tick(n);
+            // Topbar tick readout: repaint from task/idle context,
+            // never render in the IRQ handler (milestone 13).
+            gui::mark_dirty();
             let mut uart = Uart;
             let _ = writeln!(
                 uart,

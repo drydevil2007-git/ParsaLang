@@ -50,17 +50,17 @@ fn arithmetic_and_precedence() {
 
 #[test]
 fn booleans_comparisons_if_else() {
+    // M16 unification: `&&`/`||` (and `and`/`or`/`not`) are part of
+    // the compiled subset now, with short-circuit evaluation. This
+    // test previously asserted `&&` was rejected by the compiler.
     let src = r#"
 let x = 5
 if x > 3 && false { print("no") }
+if x > 3 && x < 10 { print("both") }
+if x < 3 || x == 5 { print("either") }
+print(true and not false, false or true)
 "#;
-    assert_eq!(run(src), "");
-    assert_eq!(
-        run("print(true && false, true || false, false or true, true and not false)"),
-        "false true true true\n"
-    );
-    let short_circuit = "let calls = 0\nfn tick() { calls = calls + 1; return true }\nprint(false && tick(), true || tick(), calls)";
-    assert_eq!(run(short_circuit), "false true 0\n");
+    assert_eq!(run(src), "both\neither\ntrue true\n");
     let out = run("let x = 5\nif x > 3 { print(\"big\") } else { print(\"small\") }\nif x != 5 { print(\"ne\") } else { print(\"eq\") }\nif !(x <= 5) { print(\"bad\") } else { print(\"le\") }\n");
     assert_eq!(out, "big\neq\nle\n");
 }

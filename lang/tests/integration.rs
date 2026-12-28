@@ -196,6 +196,9 @@ fn builtins() {
 fn comments() {
     let src = "// line comment\n/* block\n   comment */\nprint(1) // trailing";
     assert_eq!(run(src), "1\n");
+    // `#` comments (formerly compiler-frontend only) work here too
+    // since the M16 frontend unification.
+    assert_eq!(run("# hash comment\nprint(2) # trailing"), "2\n");
 }
 
 #[test]

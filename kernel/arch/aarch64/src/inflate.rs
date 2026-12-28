@@ -9,7 +9,7 @@
 //! Safety posture for untrusted input: every read is bounds
 //! checked, the output size is capped by the caller *before*
 //! allocation growth (a zip bomb errors out at the cap instead of
-//! exhausting the 4 MiB kernel heap), distances must point inside
+//! exhausting the kernel heap), distances must point inside
 //! the output produced so far, Huffman tables are checked for
 //! over-subscription, and gzip members are verified against their
 //! CRC32 + ISIZE trailer. Concatenated gzip members are supported.

@@ -6,7 +6,7 @@ use crate::*;
 // Kernel heap — milestone 5.
 //
 // A first-fit free-list allocator over a contiguous run of frames
-// (4 MiB), registered as #[global_allocator] so `alloc` works:
+// (16 MiB), registered as #[global_allocator] so `alloc` works:
 // Box, Vec, String, BTreeMap, and the vendored RTL shaping module.
 //
 // Block layout: every block (free or used) starts with its total size.
@@ -22,7 +22,7 @@ use crate::*;
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::AtomicBool;
 
-pub(crate) const HEAP_FRAMES: usize = 1024; // 1024 * 4K = 4 MiB
+pub(crate) const HEAP_FRAMES: usize = 4096; // 4096 * 4K = 16 MiB
 pub(crate) const HEAP_MIN_BLOCK: usize = 32;
 
 pub(crate) struct Heap {
@@ -236,7 +236,7 @@ pub(crate) fn heap_self_test(uart: &mut Uart) -> bool {
     let mut s = String::from("Parsa");
     s.push_str("OS");
     let formatted = format!("{} heap {} MiB", s, HEAP.size.load(Ordering::Relaxed) / (1024 * 1024));
-    if formatted != "ParsaOS heap 4 MiB" {
+    if formatted != "ParsaOS heap 16 MiB" {
         let _ = writeln!(uart, "  heap String test mismatch: {}", formatted);
         ok = false;
     }

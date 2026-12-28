@@ -157,6 +157,15 @@ impl Ramfs {
             "/hello-tar.tar.xz",
             include_bytes!("../../../../apps/packages/hello-tar.tar.xz"),
         );
+        self.put(
+            "/hello-parsa-zst.deb",
+            include_bytes!("../../../../apps/packages/hello-parsa-zst.deb"),
+        );
+        // Resolver fixture: dependencies install only from this explicit local cache.
+        self.put(
+            "/var/cache/parsa/debs/parsa-runtime_1.0_all.deb",
+            include_bytes!("../../../../apps/packages/parsa-runtime_1.0_all.deb"),
+        );
         // Crafted header-only samples for `file` format detection
         // (filetype.rs). These are NOT runnable programs/packages:
         // just enough valid header structure for the magic-byte

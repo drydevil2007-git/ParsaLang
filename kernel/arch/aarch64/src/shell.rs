@@ -92,6 +92,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  file <name>      detect format + compat profile",
                 "  pkg list <file>  inspect .deb/.tar.gz/.tar.xz/.tar package",
                 "  install <file>   install package under /apps/<name>/",
+                "                   resolves Depends from /var/cache/parsa/debs/",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -238,44 +239,11 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "install" => {
             if rest.is_empty() {
                 shell_out("usage: install <file.deb|file.tar.gz|file.tar.xz|file.tar>");
-            } else if let Some(bytes) = fs.read(rest) {
-                let bytes = bytes.to_vec();
-                // Inspect first to learn the install name (deb
-                // Package field, else filename stem), then extract.
-                match crate::pkg::inspect(&bytes) {
-                    Ok(info) => {
-                        let name = info
-                            .control
-                            .as_ref()
-                            .map(|c| c.package.clone())
-                            .filter(|p| !p.is_empty())
-                            .unwrap_or_else(|| pkg_stem(rest));
-                        let prefix = format!("/apps/{}", name);
-                        let mut installed: Vec<String> = Vec::new();
-                        let result = crate::pkg::extract(&bytes, &mut |rel, data| {
-                            let dest = format!("{}/{}", prefix, rel);
-                            fs.put(&dest, data);
-                            installed.push(dest);
-                        });
-                        match result {
-                            Ok(info) => {
-                                print_pkg_info(&info, Some(&prefix));
-                                for p in &installed {
-                                    shell_out(&format!("  installed {}", p));
-                                }
-                                shell_out(&format!(
-                                    "install ok: {} files under {}",
-                                    installed.len(),
-                                    prefix
-                                ));
-                            }
-                            Err(e) => shell_out(&format!("install: {}: {}", rest, e)),
-                        }
-                    }
-                    Err(e) => shell_out(&format!("install: {}: {}", rest, e)),
-                }
             } else {
-                shell_out(&format!("install: no such file: {}", rest));
+                match install_from_cache(fs, rest) {
+                    Ok((packages, files)) => shell_out(&format!("install ok: {} packages, {} files", packages, files)),
+                    Err(e) => shell_out(&format!("install: {}", e)),
+                }
             }
         }
         "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
@@ -310,6 +278,9 @@ fn print_pkg_info(info: &crate::pkg::PkgInfo, prefix: Option<&str>) {
         if !c.depends.is_empty() {
             shell_out(&format!("  Depends: {}", c.depends));
         }
+        if !c.pre_depends.is_empty() {
+            shell_out(&format!("  Pre-Depends: {}", c.pre_depends));
+        }
     }
     for e in &info.entries {
         if e.is_dir {
@@ -340,6 +311,81 @@ fn pkg_stem(path: &str) -> String {
     stem.chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
         .collect()
+}
+
+fn install_from_cache(fs: &mut crate::ramfs::Ramfs, requested: &str) -> Result<(usize, usize), String> {
+    const CACHE: &str = "/var/cache/parsa/debs/";
+    const STATUS: &str = "/var/lib/dpkg/status";
+    let requested_path = crate::ramfs::normalize(requested);
+    let root_bytes = fs.read(&requested_path)
+        .ok_or_else(|| format!("no such package file: {}", requested_path))?.to_vec();
+
+    let status_bytes = fs.read(STATUS).unwrap_or(&[]).to_vec();
+    let installed = crate::pkg::parse_status(&status_bytes)?;
+    let root_info = crate::pkg::inspect(&root_bytes)?;
+    if let Some(control) = root_info.control.as_ref() {
+        if crate::pkg::already_installed(control, &installed) {
+            shell_out(&format!("{} {} is already installed", control.package, control.version));
+            return Ok((0, 0));
+        }
+        if installed.iter().any(|old| old.package == control.package) {
+            return Err(format!("{} is already installed at another version; package upgrades are not implemented", control.package));
+        }
+    }
+
+    // Only explicitly staged files are considered as dependency sources.
+    // This keeps resolver behavior deterministic and avoids treating every
+    // arbitrary .deb elsewhere on ramfs as an install repository.
+    let mut packages: Vec<(String, Vec<u8>)> = alloc::vec![(requested_path.clone(), root_bytes)];
+    let mut cache_bytes = 0usize;
+    for path in fs.paths() {
+        if path == requested_path || !path.starts_with(CACHE) || !path.ends_with(".deb") { continue; }
+        if packages.len() >= 64 { return Err(String::from("local deb cache has more than 63 candidates")); }
+        if let Some(bytes) = fs.read(&path) {
+            cache_bytes = cache_bytes.checked_add(bytes.len()).ok_or_else(|| String::from("local deb cache size overflow"))?;
+            if cache_bytes > 4 * 1024 * 1024 { return Err(String::from("local deb cache exceeds 4 MiB resolver limit")); }
+            packages.push((path, bytes.to_vec()));
+        }
+    }
+    let order = crate::pkg::resolve_order(&packages, 0, &installed)?;
+
+    let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut status_add = Vec::new();
+    let mut infos = Vec::new();
+    for &index in &order {
+        let (source, bytes) = &packages[index];
+        let info = crate::pkg::inspect(bytes)?;
+        let name = info.control.as_ref().map(|c| c.package.clone()).unwrap_or_else(|| pkg_stem(source));
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')) {
+            return Err(format!("invalid package name {:?}", name));
+        }
+        let prefix = format!("/apps/{}", name);
+        let mut package_files = Vec::new();
+        let extracted = crate::pkg::extract(bytes, &mut |relative, data| {
+            package_files.push((format!("{}/{}", prefix, relative), data.to_vec()));
+        })?;
+        if let Some(control) = extracted.control.clone() { status_add.push(control); }
+        infos.push((info, prefix));
+        staged.extend(package_files);
+    }
+
+    for (i, (dest, _)) in staged.iter().enumerate() {
+        if fs.read(dest).is_some() { return Err(format!("install would overwrite existing file {}", dest)); }
+        if staged[..i].iter().any(|(earlier, _)| earlier == dest) {
+            return Err(format!("multiple packages provide {}", dest));
+        }
+    }
+    for (info, prefix) in &infos { print_pkg_info(info, Some(prefix)); }
+
+    let mut status_text = String::from_utf8_lossy(&status_bytes).into_owned();
+    if !status_text.is_empty() && !status_text.ends_with("\n\n") {
+        while status_text.ends_with('\n') { status_text.pop(); }
+        status_text.push_str("\n\n");
+    }
+    for control in &status_add { status_text.push_str(&crate::pkg::status_record(control)); }
+    for (dest, data) in &staged { fs.put(dest, data); }
+    if !status_add.is_empty() { fs.put(STATUS, status_text.as_bytes()); }
+    Ok((order.len(), staged.len()))
 }
 
 /// Run ParsaLang bytecode on the in-kernel VM (milestone 15 for

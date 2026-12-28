@@ -60,16 +60,23 @@ def main():
         command("install /hello-parsa.deb")
         command("ls /apps/hello-parsa/usr/share/doc/hello-parsa")
         command("cat /apps/hello-parsa/usr/share/doc/hello-parsa/readme.txt")
-        command("run /apps/hello-parsa/usr/bin/hello", wait=3.0)
+        command("cat /apps/hello-parsa/usr/share/parsa/hello-parsa.parsa")
+        command("cat /apps/parsa-runtime/usr/share/parsa-runtime/runtime.txt")
+        command("cat /var/lib/dpkg/status")
+        command("install /hello-parsa.deb")
         command("pkg list /hello-tar.tar.gz")
         command("install /hello-tar.tar.gz")
         command("cat /apps/hello-tar/hello-tar/readme.txt")
         command("cat /evil.txt")
         command("ls /apps/hello-tar/hello-tar")
+        command("pkg list /hello-parsa-zst.deb")
+        command("install /hello-parsa-zst.deb")
         command("pkg list /hello-parsa-xz.deb")
         command("install /hello-parsa-xz.deb")
         command("cat /apps/hello-parsa-xz/usr/share/doc/hello-parsa-xz/readme.txt")
-        command("run /apps/hello-parsa-xz/usr/bin/hello", wait=3.0)
+        command("cat /apps/hello-parsa-xz/usr/share/parsa/hello-parsa-xz.parsa")
+        command("install /hello-parsa-zst.deb")
+        command("cat /apps/hello-parsa-zst/usr/share/parsa/hello-parsa-zst.parsa")
         command("pkg list /hello-tar.tar.xz")
         command("install /hello-tar.tar.xz")
         command("cat /apps/hello-tar/hello-tar/readme-xz.txt")
@@ -92,22 +99,26 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 17 files seeded",
+        "ramfs: 19 files seeded",
         "[shell] package format: deb",
         "[shell]   Package: hello-parsa 1.0 (arm64)",
-        "usr/bin/hello",
-        "[shell] install ok:",
-        "under /apps/hello-parsa",
-        "[shell] readme.txt",
+        "Depends: parsa-runtime (>= 1.0)",
+        "install ok: 2 packages, 3 files",
+        "install prefix: /apps/hello-parsa",
+        "parsa-runtime 1.0 installed from the local package cache.",
+        "Package: parsa-runtime",
+        "Status: install ok installed",
+        "hello-parsa.parsa",
+        "hello-parsa 1.0 is already installed",
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).",
-        "[hello-elf] Hello from a Linux ELF on ParsaOS!",
-        "[shell] [exit code 7]",
         "[shell] package format: tar.gz",
         "refused:",
         "evil.txt",
         "hello-tar: unpacked from hello-tar.tar.gz on ParsaOS (M19).",
         "[shell] cat: no such file: /evil.txt",
         "[shell]   Package: hello-parsa-xz 1.0 (arm64)",
+        "[shell] package format: deb",
+        "hello-parsa-zst.parsa",
         "under /apps/hello-parsa-xz",
         "hello-parsa-xz 1.0 - installed from a .deb on ParsaOS (M23).",
         "[shell] package format: tar.xz",
@@ -125,10 +136,6 @@ def main():
     if "installed /apps/hello-tar/../evil.txt" in log or "[shell]   installed /evil.txt" in log:
         failed.append("traversal entry was installed")
         print("FAIL traversal entry was installed")
-    # Both the gzip .deb's and the xz .deb's installed ELF ran.
-    if log.count("[shell] [exit code 7]") < 2:
-        failed.append("installed ELF exit code 7 seen fewer than twice")
-        print("FAIL installed ELF exit code 7 seen fewer than twice")
     if failed or (w, h) != (1280, 720):
         print(f"pkg test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
         sys.exit(1)

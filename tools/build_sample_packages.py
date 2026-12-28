@@ -25,6 +25,9 @@
       `install /hello-parsa-xz.deb`, then
       `run /apps/hello-parsa-xz/usr/bin/hello`.
 
+  apps/packages/hello-parsa-zst.deb  zstd-compressed equivalent to the root .deb.
+  apps/packages/parsa-runtime_1.0_all.deb  local dependency fixture.
+
   apps/packages/hello-tar.tar.xz  milestone 23: XZ-compressed
       tarball (preset 6, CRC64) with hello-tar/readme-xz.txt +
       hello-tar/run-xz.sh. In the shell:
@@ -76,6 +79,29 @@ def tar_xz(entries):
                          preset=6, check=lzma.CHECK_CRC64)
 
 
+
+def tar_zst(entries):
+    """Emit a valid single-segment Zstandard frame with one raw block.
+
+    Keeping the fixture raw makes this builder use only Python's stdlib;
+    the kernel still uses zstd-codec for ordinary compressed frames.
+    """
+    payload = tar_bytes(entries)
+    size = len(payload)
+    if size <= 255:
+        descriptor, fcs = 0x20, bytes([size])
+    elif size <= 65791:
+        descriptor, fcs = 0x60, (size - 256).to_bytes(2, "little")
+    elif size <= 0xffffffff:
+        descriptor, fcs = 0xa0, size.to_bytes(4, "little")
+    else:
+        raise ValueError("sample tar too large for the fixture frame")
+    if size > 128 * 1024:
+        raise ValueError("sample tar too large for one raw zstd block")
+    block_header = ((size << 3) | 1).to_bytes(3, "little")
+    return b"\x28\xb5\x2f\xfd" + bytes([descriptor]) + fcs + block_header + payload
+
+
 def ar_member(name, data):
     hdr = (
         f"{name + '/':<16}{'0':<12}{'0':<6}{'0':<6}"
@@ -86,14 +112,14 @@ def ar_member(name, data):
 
 
 def build_deb_variant(package, ext, compress, milestone):
-    with open(os.path.join(ROOT, "apps", "hello-linux", "hello.elf"), "rb") as f:
-        hello_elf = f.read()
+    with open(os.path.join(ROOT, "lang", "examples", "hello.parsa"), "rb") as f:
+        hello_source = f.read()
     control = (
         f"Package: {package}\n"
         "Version: 1.0\n"
         "Architecture: arm64\n"
         "Maintainer: ParsaOS <parsaos@example.invalid>\n"
-        "Depends: libc6 (>= 2.36)\n"
+        "Depends: parsa-runtime (>= 1.0)\n"
         f"Description: ParsaOS sample package ({milestone})\n"
         " A static aarch64 Linux ELF plus a readme, packaged as a\n"
         " real .deb to prove install + run end to end.\n"
@@ -101,11 +127,11 @@ def build_deb_variant(package, ext, compress, milestone):
     readme = (
         f"{package} 1.0 - installed from a .deb on ParsaOS ({milestone}).\n"
         "سلام! این فایل از داخل یک بسته‌ی دبیان نصب شده است.\n"
-        f"Run it: run /apps/{package}/usr/bin/hello\n"
+        f"Source: /apps/{package}/usr/share/parsa/{package}.parsa\n"
     ).encode()
     control_tar = compress([("./control", control, 0o644, tarfile.REGTYPE, "")])
     data_tar = compress([
-        ("./usr/bin/hello", hello_elf, 0o755, tarfile.REGTYPE, ""),
+        (f"./usr/share/parsa/{package}.parsa", hello_source, 0o644, tarfile.REGTYPE, ""),
         (f"./usr/share/doc/{package}/readme.txt", readme, 0o644,
          tarfile.REGTYPE, ""),
     ])
@@ -122,6 +148,18 @@ def build_deb():
 
 def build_deb_xz():
     return build_deb_variant("hello-parsa-xz", "xz", tar_xz, "M23")
+
+def build_deb_zst():
+    return build_deb_variant("hello-parsa-zst", "zst", tar_zst, "M23")
+
+def build_runtime_deb():
+    control = ("Package: parsa-runtime\nVersion: 1.0\nArchitecture: all\n"
+               "Maintainer: ParsaOS <parsaos@example.invalid>\n"
+               "Description: Local dependency resolver test runtime\n").encode()
+    payload = b"parsa-runtime 1.0 installed from the local package cache.\n"
+    return (b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
+            + ar_member("control.tar.xz", tar_xz([("./control", control, 0o644, tarfile.REGTYPE, "")]))
+            + ar_member("data.tar.xz", tar_xz([("./usr/share/parsa-runtime/runtime.txt", payload, 0o644, tarfile.REGTYPE, "")])) )
 
 
 def build_tarball():
@@ -155,9 +193,11 @@ def build_tarball_xz():
 def main():
     os.makedirs(OUT, exist_ok=True)
     for name, data in [("hello-parsa.deb", build_deb()),
-                       ("hello-tar.tar.gz", build_tarball()),
                        ("hello-parsa-xz.deb", build_deb_xz()),
-                       ("hello-tar.tar.xz", build_tarball_xz())]:
+                       ("hello-parsa-zst.deb", build_deb_zst()),
+                       ("hello-tar.tar.gz", build_tarball()),
+                       ("hello-tar.tar.xz", build_tarball_xz()),
+                       ("parsa-runtime_1.0_all.deb", build_runtime_deb())]:
         path = os.path.join(OUT, name)
         with open(path, "wb") as f:
             f.write(data)

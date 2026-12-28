@@ -1,5 +1,5 @@
 //! Milestone 19: package/archive parsing — `ar` + `.deb`, `tar`
-//! (ustar), and gzip via `inflate.rs`; milestone 23 adds XZ via
+//! (ustar), gzip via `inflate.rs`, zstd via `zstd-codec`; milestone 23 adds XZ via
 //! `xz.rs` (most real distro `.deb` payloads are xz). Pure
 //! `alloc`-only logic (no kernel state), host-tested by inclusion
 //! (`tools/test_pkg_host.sh`); the shell (`shell.rs`) owns the
@@ -7,12 +7,11 @@
 //!
 //! Formats:
 //! - `.deb`: an `ar` archive with `debian-binary` (must be 2.x),
-//!   `control.tar[.gz|.xz]` (metadata: Package/Version/
-//!   Architecture/Depends/...) and `data.tar[.gz|.xz]` (the
+//!   `control.tar[.gz|.xz|.zst]` (metadata: Package/Version/
+//!   Architecture/Depends/...) and `data.tar[.gz|.xz|.zst]` (the
 //!   payload). Other members (signatures etc.) are ignored.
-//!   `data.tar.zst|bz2` etc. are rejected with an honest error —
-//!   gzip, xz and uncompressed tar are implemented; zstd/bzip2
-//!   decoders are not in the kernel yet.
+//!   gzip, xz, zstd and uncompressed tar are implemented; bzip2
+//!   remains unsupported.
 //! - `.tar.gz` / `.tgz`: gzip stream containing a tar archive.
 //! - `.tar.xz`: XZ stream (detected by magic) containing a tar.
 //! - `.tar`: uncompressed ustar (incl. ustar prefix field, GNU
@@ -28,7 +27,7 @@
 //! - Symlinks/hardlinks/devices/fifos are never created (ramfs
 //!   has no link concept): skipped + reported. This kills the
 //!   classic symlink-then-write-through extraction attack.
-//! - Size limits everywhere (heap is 4 MiB): package input,
+//! - Size limits everywhere (kernel heap is 16 MiB): package input,
 //!   decompressed tar, entry count, single file, total payload,
 //!   path length. Tar header checksums are verified; ar member
 //!   headers and sizes are bounds-checked.
@@ -56,8 +55,134 @@ pub(crate) struct Control {
     pub(crate) version: String,
     pub(crate) architecture: String,
     pub(crate) depends: String,
+    pub(crate) pre_depends: String,
     pub(crate) maintainer: String,
     pub(crate) description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relation { Less, LessEqual, Equal, GreaterEqual, Greater }
+
+#[derive(Clone, Debug)]
+struct Dependency {
+    name: String,
+    relation: Option<(Relation, String)>,
+    enabled: bool,
+}
+
+fn dependency_groups(field: &str) -> Res<Vec<Vec<Dependency>>> {
+    let mut groups = Vec::new();
+    for clause in field.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut alternatives = Vec::new();
+        for raw in clause.split('|').map(str::trim) {
+            let (base, arch) = if let Some((before, rest)) = raw.split_once('[') {
+                let end = rest.find(']').ok_or_else(|| String::from("unterminated dependency architecture restriction"))?;
+                let restrictions: Vec<&str> = rest[..end].split_whitespace().collect();
+                let excluded = restrictions.iter().any(|a| a.strip_prefix('!') == Some("arm64"));
+                let positives: Vec<&str> = restrictions.iter().copied().filter(|a| !a.starts_with('!')).collect();
+                let enabled = !excluded && (positives.is_empty() || positives.contains(&"arm64"));
+                (before.trim(), enabled)
+            } else { (raw, true) };
+            let name_end = base.find(|c: char| c.is_ascii_whitespace() || c == '(').unwrap_or(base.len());
+            let mut name = &base[..name_end];
+            if let Some((n, _qualifier)) = name.split_once(':') { name = n; }
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')) {
+                return Err(format!("invalid dependency package name {:?}", name));
+            }
+            let rest = base[name_end..].trim();
+            let relation = if rest.is_empty() { None } else {
+                let spec = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+                    .ok_or_else(|| format!("invalid dependency version constraint {:?}", rest))?;
+                let mut words = spec.split_whitespace();
+                let op = match words.next().unwrap_or("") {
+                    "<<" | "<" => Relation::Less,
+                    "<=" => Relation::LessEqual,
+                    "=" => Relation::Equal,
+                    ">=" => Relation::GreaterEqual,
+                    ">>" | ">" => Relation::Greater,
+                    other => return Err(format!("unsupported dependency relation {:?}", other)),
+                };
+                let version = words.next().ok_or_else(|| String::from("missing dependency version"))?;
+                if words.next().is_some() { return Err(String::from("extra words in dependency version constraint")); }
+                Some((op, version.to_string()))
+            };
+            alternatives.push(Dependency { name: name.to_string(), relation, enabled: arch });
+        }
+        if !alternatives.is_empty() { groups.push(alternatives); }
+    }
+    Ok(groups)
+}
+
+fn deb_version_cmp(a: &str, b: &str) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+    fn split_epoch(s: &str) -> (u128, &str) {
+        if let Some((epoch, rest)) = s.split_once(':') {
+            if !epoch.is_empty() && epoch.bytes().all(|b| b.is_ascii_digit()) {
+                return (epoch.parse().unwrap_or(u128::MAX), rest);
+            }
+        }
+        (0, s)
+    }
+    fn order(c: Option<u8>) -> i16 {
+        match c { Some(b'~') => -1, None => 0, Some(c) if c.is_ascii_alphabetic() => c as i16, Some(c) => c as i16 + 256 }
+    }
+    fn part_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
+        while !a.is_empty() || !b.is_empty() {
+            let mut ai = 0;
+            let mut bi = 0;
+            while ai < a.len() && !a[ai].is_ascii_digit() || bi < b.len() && !b[bi].is_ascii_digit() {
+                let ac = if ai < a.len() && !a[ai].is_ascii_digit() { Some(a[ai]) } else { None };
+                let bc = if bi < b.len() && !b[bi].is_ascii_digit() { Some(b[bi]) } else { None };
+                match order(ac).cmp(&order(bc)) { Ordering::Equal => {}, other => return other }
+                if ac.is_some() { ai += 1; }
+                if bc.is_some() { bi += 1; }
+            }
+            a = &a[ai..]; b = &b[bi..];
+            let an = a.iter().take_while(|c| c.is_ascii_digit()).count();
+            let bn = b.iter().take_while(|c| c.is_ascii_digit()).count();
+            let az = a[..an].iter().position(|c| *c != b'0').unwrap_or(an);
+            let bz = b[..bn].iter().position(|c| *c != b'0').unwrap_or(bn);
+            match (an - az).cmp(&(bn - bz)) {
+                Ordering::Equal => match a[az..an].cmp(&b[bz..bn]) { Ordering::Equal => {}, other => return other },
+                other => return other,
+            }
+            a = &a[an..]; b = &b[bn..];
+        }
+        Ordering::Equal
+    }
+    let (ae, a) = split_epoch(a); let (be, b) = split_epoch(b);
+    match ae.cmp(&be) { Ordering::Equal => {}, other => return other }
+    let (au, ar) = a.rsplit_once('-').unwrap_or((a, "0"));
+    let (bu, br) = b.rsplit_once('-').unwrap_or((b, "0"));
+    match part_cmp(au.as_bytes(), bu.as_bytes()) { Ordering::Equal => part_cmp(ar.as_bytes(), br.as_bytes()), other => other }
+}
+
+fn dependency_matches(dep: &Dependency, control: &Control) -> bool {
+    if !dep.enabled || dep.name != control.package
+        || (!control.architecture.is_empty() && control.architecture != "all" && control.architecture != "arm64")
+    { return false; }
+    match &dep.relation {
+        None => true,
+        Some((relation, wanted)) => {
+            let order = deb_version_cmp(&control.version, wanted);
+            match relation {
+                Relation::Less => order.is_lt(),
+                Relation::LessEqual => !order.is_gt(),
+                Relation::Equal => order.is_eq(),
+                Relation::GreaterEqual => !order.is_lt(),
+                Relation::Greater => order.is_gt(),
+            }
+        }
+    }
+}
+
+pub(crate) fn already_installed(wanted: &Control, installed: &[Control]) -> bool {
+    let exact = Dependency {
+        name: wanted.package.clone(),
+        relation: Some((Relation::GreaterEqual, wanted.version.clone())),
+        enabled: true,
+    };
+    installed.iter().any(|c| dependency_matches(&exact, c))
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +221,11 @@ pub(crate) fn extract(
     process(bytes, Some(sink))
 }
 
+fn decode_zstd(bytes: &[u8], limit: usize) -> Res<Vec<u8>> {
+    zstd_codec::Decoder::new().decode_to_vec(bytes, limit)
+        .map_err(|_| String::from("invalid, unsupported or oversized zstd stream"))
+}
+
 fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgInfo> {
     if bytes.len() > MAX_PACKAGE {
         return Err(format!("package too large ({} bytes, limit {})", bytes.len(), MAX_PACKAGE));
@@ -125,6 +255,11 @@ fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgIn
         };
         process_tar(&tar, &mut info, sink)?;
         Ok(info)
+    } else if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let tar = decode_zstd(bytes, MAX_TAR)?;
+        let mut info = PkgInfo { format: "tar.zst", control: None, entries: Vec::new(), skipped: Vec::new(), total_bytes: 0 };
+        process_tar(&tar, &mut info, sink)?;
+        Ok(info)
     } else if bytes.len() >= 512 && &bytes[257..262] == b"ustar" {
         let mut info = PkgInfo {
             format: "tar",
@@ -137,7 +272,7 @@ fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgIn
         Ok(info)
     } else {
         Err(String::from(
-            "not a .deb, .tar.gz, .tar.xz or .tar (bad magic; try `file <name>`)",
+            "not a .deb, .tar.gz, .tar.xz, .tar.zst or .tar (bad magic; try `file <name>`)",
         ))
     }
 }
@@ -221,6 +356,7 @@ enum TarMember<'a> {
     Plain(&'a [u8]),
     Gzip(&'a [u8]),
     Xz(&'a [u8]),
+    Zstd(&'a [u8]),
     Unsupported(String),
 }
 
@@ -234,6 +370,9 @@ fn find_tar_member<'a>(members: &[ArMember<'a>], base: &str) -> Option<TarMember
         }
         if m.name == format!("{}.tar.xz", base) {
             return Some(TarMember::Xz(m.data));
+        }
+        if m.name == format!("{}.tar.zst", base) || m.name == format!("{}.tar.zstd", base) {
+            return Some(TarMember::Zstd(m.data));
         }
         if let Some(rest) = m.name.strip_prefix(&format!("{}.tar.", base)) {
             return Some(TarMember::Unsupported(rest.to_string()));
@@ -257,8 +396,11 @@ fn member_tar_bytes<'a>(m: TarMember<'a>, what: &str) -> Res<alloc::borrow::Cow<
         TarMember::Xz(d) => xz::unxz(d, MAX_TAR)
             .map(alloc::borrow::Cow::Owned)
             .map_err(|e| format!("{}: {}", what, e)),
+        TarMember::Zstd(d) => decode_zstd(d, MAX_TAR)
+            .map(alloc::borrow::Cow::Owned)
+            .map_err(|e| format!("{}: {}", what, e)),
         TarMember::Unsupported(ext) => Err(format!(
-            "{}.tar.{}: {} compression not supported yet (only .gz, .xz and uncompressed)",
+            "{}.tar.{}: {} compression not supported (supported: plain, gzip, xz, zstd)",
             what, ext, ext
         )),
     }
@@ -321,17 +463,26 @@ fn parse_control_tar(tar: &[u8]) -> Res<Control> {
     let raw = found.ok_or_else(|| String::from("control.tar has no control file"))?;
     let text = String::from_utf8_lossy(&raw);
     let mut c = Control::default();
+    let mut previous = "";
     for line in text.lines() {
         if line.starts_with([' ', '\t']) {
-            continue; // continuation of previous field
+            let continuation = line.trim();
+            match previous {
+                "Depends" => { c.depends.push(' '); c.depends.push_str(continuation); }
+                "Pre-Depends" => { c.pre_depends.push(' '); c.pre_depends.push_str(continuation); }
+                _ => {}
+            }
+            continue;
         }
         if let Some((key, value)) = line.split_once(':') {
             let value = value.trim().to_string();
-            match key.trim() {
+            previous = key.trim();
+            match previous {
                 "Package" => c.package = value,
                 "Version" => c.version = value,
                 "Architecture" => c.architecture = value,
                 "Depends" => c.depends = value,
+                "Pre-Depends" => c.pre_depends = value,
                 "Maintainer" => c.maintainer = value,
                 "Description" => c.description = value,
                 _ => {}
@@ -339,6 +490,132 @@ fn parse_control_tar(tar: &[u8]) -> Res<Control> {
         }
     }
     Ok(c)
+}
+
+/// Read the installed package registry's status stanzas.
+pub(crate) fn parse_status(bytes: &[u8]) -> Res<Vec<Control>> {
+    let text = core::str::from_utf8(bytes).map_err(|_| String::from("package status is not UTF-8"))?;
+    let mut installed = Vec::new();
+    for stanza in text.split("\n\n") {
+        let mut control = Control::default();
+        let mut status = String::new();
+        let mut previous = "";
+        for line in stanza.lines() {
+            if line.starts_with([' ', '\t']) {
+                let continuation = line.trim();
+                match previous {
+                    "Depends" => { control.depends.push(' '); control.depends.push_str(continuation); }
+                    "Pre-Depends" => { control.pre_depends.push(' '); control.pre_depends.push_str(continuation); }
+                    _ => {}
+                }
+                continue;
+            }
+            if let Some((key, value)) = line.split_once(':') {
+                previous = key.trim();
+                let value = value.trim();
+                match previous {
+                    "Package" => control.package = value.to_string(),
+                    "Version" => control.version = value.to_string(),
+                    "Architecture" => control.architecture = value.to_string(),
+                    "Depends" => control.depends = value.to_string(),
+                    "Pre-Depends" => control.pre_depends = value.to_string(),
+                    "Status" => status = value.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        if status == "install ok installed" && !control.package.is_empty() {
+            installed.push(control);
+        }
+    }
+    Ok(installed)
+}
+
+pub(crate) fn status_record(control: &Control) -> String {
+    let mut out = format!("Package: {}\nStatus: install ok installed\nVersion: {}\nArchitecture: {}\n",
+        control.package, control.version, control.architecture);
+    if !control.depends.is_empty() { out.push_str(&format!("Depends: {}\n", control.depends)); }
+    if !control.pre_depends.is_empty() { out.push_str(&format!("Pre-Depends: {}\n", control.pre_depends)); }
+    if !control.description.is_empty() { out.push_str(&format!("Description: {}\n", control.description)); }
+    out.push('\n');
+    out
+}
+
+/// Resolve Depends and Pre-Depends from already-installed packages and a
+/// caller-supplied local package cache. Returns package indexes in
+/// dependency-first order. Network fetching is intentionally outside this
+/// resolver; a missing package names the cache path in its error.
+pub(crate) fn resolve_order(
+    packages: &[(String, Vec<u8>)],
+    root: usize,
+    installed: &[Control],
+) -> Res<Vec<usize>> {
+    if root >= packages.len() { return Err(String::from("root package index is invalid")); }
+    let mut infos: Vec<Option<PkgInfo>> = Vec::with_capacity(packages.len());
+    for (_, bytes) in packages { infos.push(inspect(bytes).ok()); }
+    if infos[root].is_none() { return Err(String::from("root package is not a valid .deb or archive")); }
+    let mut active = Vec::new();
+    let mut done = Vec::new();
+    let mut order = Vec::new();
+    resolve_visit(root, packages, &infos, installed, &mut active, &mut done, &mut order)?;
+    Ok(order)
+}
+
+fn resolve_visit(
+    index: usize,
+    packages: &[(String, Vec<u8>)],
+    infos: &[Option<PkgInfo>],
+    installed: &[Control],
+    active: &mut Vec<usize>,
+    done: &mut Vec<usize>,
+    order: &mut Vec<usize>,
+) -> Res<()> {
+    if done.contains(&index) || active.contains(&index) { return Ok(()); }
+    let info = infos[index].as_ref().ok_or_else(|| String::from("invalid package candidate"))?;
+    let control = match info.control.as_ref() { Some(c) => c, None => { done.push(index); order.push(index); return Ok(()); } };
+    if !control.architecture.is_empty() && control.architecture != "all" && control.architecture != "arm64" {
+        return Err(format!("{} has unsupported architecture {}", control.package, control.architecture));
+    }
+    active.push(index);
+    let mut field = String::new();
+    if !control.pre_depends.is_empty() { field.push_str(&control.pre_depends); }
+    if !control.depends.is_empty() {
+        if !field.is_empty() { field.push_str(", "); }
+        field.push_str(&control.depends);
+    }
+    for group in dependency_groups(&field)? {
+        let enabled: Vec<&Dependency> = group.iter().filter(|d| d.enabled).collect();
+        if enabled.is_empty() { continue; }
+        let satisfied = enabled.iter().any(|dep| installed.iter().any(|c| dependency_matches(dep, c))
+            || done.iter().chain(active.iter()).any(|i| infos[*i].as_ref().and_then(|p| p.control.as_ref()).is_some_and(|c| dependency_matches(dep, c))));
+        if satisfied { continue; }
+        let mut choice = None;
+        for dep in &enabled {
+            let mut best: Option<usize> = None;
+            for (candidate, _) in packages.iter().enumerate() {
+                if candidate == index || active.contains(&candidate) || done.contains(&candidate) { continue; }
+                let Some(c) = infos[candidate].as_ref().and_then(|p| p.control.as_ref()) else { continue; };
+                if !dependency_matches(dep, c) { continue; }
+                if installed.iter().any(|old| old.package == c.package)
+                    || done.iter().chain(active.iter()).any(|i| infos[*i].as_ref().and_then(|p| p.control.as_ref()).is_some_and(|old| old.package == c.package))
+                { continue; }
+                let replace = best.and_then(|i| infos[i].as_ref()?.control.as_ref())
+                    .map(|old| deb_version_cmp(&c.version, &old.version).is_gt()).unwrap_or(true);
+                if replace { best = Some(candidate); }
+            }
+            if best.is_some() { choice = best; break; }
+        }
+        if let Some(candidate) = choice {
+            resolve_visit(candidate, packages, infos, installed, active, done, order)?;
+        } else {
+            let names = enabled.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" | ");
+            return Err(format!("unresolved dependency: {} (stage a matching .deb in /var/cache/parsa/debs/)", names));
+        }
+    }
+    active.pop();
+    done.push(index);
+    order.push(index);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -578,6 +855,58 @@ mod tests {
         b
     }
 
+    fn test_deb(name: &str, version: &str, depends: &str) -> Vec<u8> {
+        let control = format!("Package: {}\nVersion: {}\nArchitecture: arm64\nDepends: {}\n", name, version, depends);
+        let control_tar = tar_of(vec![tar_entry("./control", control.as_bytes(), b'0', 0o644)]);
+        let data_tar = tar_of(vec![tar_entry("./usr/share/test/payload", name.as_bytes(), b'0', 0o644)]);
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend(ar_member("debian-binary", b"2.0\n"));
+        deb.extend(ar_member("control.tar", &control_tar));
+        deb.extend(ar_member("data.tar", &data_tar));
+        deb
+    }
+
+    #[test]
+    fn dependency_parser_and_debian_versions() {
+        let groups = dependency_groups("liba:any (>= 1.2~rc1) | libb, libc6 [arm64]").unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[0][0].name, "liba");
+        assert_eq!(groups[0][0].relation.as_ref().unwrap().1, "1.2~rc1");
+        assert!(groups[1][0].enabled);
+        assert!(dependency_groups("libc6 [amd64]").unwrap()[0].iter().all(|d| !d.enabled));
+        assert!(deb_version_cmp("1.2~rc1-1", "1.2-1").is_lt());
+        assert!(deb_version_cmp("2:1.0", "1:99.0").is_gt());
+        assert!(deb_version_cmp("1.0-10", "1.0-2").is_gt());
+    }
+
+    #[test]
+    fn dependency_resolution_orders_local_debs_and_checks_versions() {
+        let root = test_deb("demo", "1.0", "missing-runtime | runtime (>= 2.0)");
+        let too_old = test_deb("runtime", "1.9", "");
+        let good = test_deb("runtime", "2.1", "");
+        let packages = vec![
+            ("/demo.deb".to_string(), root.clone()),
+            ("/cache/runtime-old.deb".to_string(), too_old),
+            ("/cache/runtime.deb".to_string(), good),
+        ];
+        assert_eq!(resolve_order(&packages, 0, &[]).unwrap(), vec![2, 0]);
+        let installed = vec![Control { package: "runtime".into(), version: "2.0".into(), architecture: "arm64".into(), ..Control::default() }];
+        assert_eq!(resolve_order(&packages, 0, &installed).unwrap(), vec![0]);
+        let missing = vec![("/demo.deb".to_string(), root)];
+        assert!(resolve_order(&missing, 0, &[]).unwrap_err().contains("/var/cache/parsa/debs/"));
+    }
+
+    #[test]
+    fn installed_status_round_trips_dependency_fields() {
+        let c = Control { package: "demo".into(), version: "1.0".into(), architecture: "arm64".into(), depends: "runtime (>= 2)".into(), ..Control::default() };
+        let status = status_record(&c);
+        let parsed = parse_status(status.as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].package, "demo");
+        assert_eq!(parsed[0].depends, "runtime (>= 2)");
+    }
+
     #[test]
     fn tar_extract_and_traversal_rejection() {
         let tar = tar_of(vec![
@@ -677,8 +1006,8 @@ mod tests {
         deb.extend(ar_member("data.tar.xz", b"\xfd7zXZ\0junkjunkjunk"));
         let e = inspect(&deb).unwrap_err();
         assert!(e.contains("xz"), "{}", e);
-        // zstd/bzip2 members are still honestly unsupported.
-        for ext in ["zst", "bz2"] {
+        // bzip2 remains unsupported.
+        for ext in ["bz2"] {
             let mut deb = b"!<arch>\n".to_vec();
             deb.extend(ar_member("debian-binary", b"2.0\n"));
             deb.extend(ar_member(&format!("data.tar.{}", ext), b"junk"));

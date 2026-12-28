@@ -110,8 +110,10 @@ Linux syscalls, we translate them onto ParsaOS primitives. On top of that:
   (the actual files). Unpacking is easy; the hard part is dependencies —
   resolving them against a library set we ship or fetch, and laying files
   into the app's overlay filesystem so `/usr/lib/...` paths resolve without
-  polluting the host.
-- **`.tar.gz` / tarballs:** unpack into the sandbox; if it contains ELF
+  polluting the host. Unpacking covers uncompressed, gzip and (milestone 23,
+  in-kernel XZ/LZMA2 decoder `xz.rs`) xz members — the `data.tar.xz` real
+  distro `.deb`s use; zstd/bzip2 members are still rejected honestly.
+- **`.tar.gz` / `.tar.xz` / tarballs:** unpack into the sandbox; if it contains ELF
   binaries, run them under this profile; if it is source, we do not pretend
   to build it (no compiler toolchain promise — that is a different project).
 - Dynamic linking: real Linux binaries expect `ld-linux` and glibc. We
@@ -205,8 +207,8 @@ The user should never have to know what a PE file is. When a file is opened:
      .NET header) suggest modern vs Legacy Win7.
    - `21 3C 61 72 63 68 3E` ("!<arch>") with `debian-binary` member — `.deb`
      → Linux profile with dependency resolution.
-   - `1F 8B` gzip, tar `ustar` at offset 257 — archive → unpack in sandbox,
-     then re-detect the contents.
+   - `1F 8B` gzip, `FD 37 7A 58 5A 00` xz, tar `ustar` at offset 257 —
+     archive → unpack in sandbox, then re-detect the contents.
    - `PBC1` — native ParsaLang bytecode → Native profile.
    - `.parsa` source (text; no magic) — Native profile, compile then run.
 2. **Suggest, don't silently decide.** The UI shows what was detected in
@@ -252,7 +254,7 @@ useful and shippable.
 |---|------|----------------|---------------|
 | 1 | **Detection (M16, done)** — `file` in the shell: magic-byte identification of ELF/PE/deb/gzip/tar/`PBC1`/`.parsa`, arch and bitness reporting | The taxonomy; UI language for "what is this file" | Done. Low risk. |
 | 2 | **Linux ELF loader + minimal syscalls (M18, done for static aarch64)** — static ET_EXEC/ET_DYN ELF64 aarch64 loader (PT_LOAD perms, BSS, RELATIVE/RELR relocations, argc/argv/envp/auxv stack) + Linux syscall translation (`read`/`write`/`openat` on ramfs/`brk`/`mmap`/`munmap`/`mprotect`/`uname`/`fstat`/`exit_group`, unknown → `-ENOSYS` logged once) on the M10 EL0 process model; shell `run /hello.elf` | The whole profile mechanism end-to-end: loader → sandbox → syscall translation | Done (static, one process at a time, read-only ramfs). Remaining: dynamic linking (PT_INTERP + shipped libc), writable overlay filesystem, signals/threads/futex, x86_64 userspace parity. |
-| 3 | **`.deb` unpack + dependencies** — parse `control.tar`, resolve deps against a shipped library set, install into the app overlay | Real-world Linux software, not just test binaries | Weeks–months. Risk is dependency hell, not parsing: version pinning and library coverage decide success. |
+| 3 | **`.deb` unpack + dependencies** — parse `control.tar` (unpack done M19 gzip + M23 xz; dependencies still open), resolve deps against a shipped library set, install into the app overlay | Real-world Linux software, not just test binaries | Weeks–months. Risk is dependency hell, not parsing: version pinning and library coverage decide success. |
 | 4 | **PE loader + Win32 stubs** — load a simple `.exe`, resolve imports against stub DLLs, implement console-mode Win32 (`WriteConsole`, file I/O, registry reads) until a hello-world and then a small real utility run | The Windows profile exists; import-table-driven stub growth becomes measurable | Months. High risk of scope creep: Win32 is enormous. Discipline: implement only what target apps call, log every unimplemented call. |
 | 5 | **Win32 GUI growth + Legacy Win7 profile** — window/message loop mapping onto the ParsaOS GUI (M13), GDI basics, pinned runtime set, registry snapshot/rollback, codepage-1256 + legacy Persian fonts | A real legacy GUI app on screen, typing Persian, state restorable | Months–a year+. Highest risk in the document: GUI semantics, text rendering, and decades of undocumented quirks. This is where Wine's test suite and behavior notes earn their keep. |
 | 6 | **Accounting-software test case** — pick one real package, run the full office workflow: install, dongle, database, Persian invoice printing | The vision, proven or honestly bounded | Depends entirely on steps 4–5 and the dongle/printer situation (below). Success here is the project's headline; partial success (runs, prints via PDF export, dongle unsupported) must be reported as partial. |

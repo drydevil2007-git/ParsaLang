@@ -21,9 +21,7 @@ colours/opacities (#10121A glass, white/muted text, success green,
 orange close control), corner radii, and the floating dynamic bar.
 Design tokens and layout ideas are borrowed from justOS
 (GPL-3.0-or-later, see above); the rendering code in
-`kernel/arch/aarch64/src/gui.rs` is ParsaOS's own. Its dock-driven
-window minimize/restore interaction is also inspired by the desktop
-behavior in `system/kernel/src/gui/desktop.rs`.
+`kernel/arch/aarch64/src/gui.rs` is ParsaOS's own.
 
 ## Fonts
 
@@ -46,12 +44,15 @@ The full OFL text is available at https://scripts.sil.org/OFL .
 Regenerate the atlas with `python3 tools/gen_font.py` (needs Pillow
 and the two fonts installed).
 
+## Format specifications
+
+`kernel/arch/aarch64/src/xz.rs` (milestone 23 XZ/LZMA2 decoder) is
+original ParsaOS code written from the public format descriptions
+(the .xz file format specification and the LZMA/LZMA2 format
+description); no code was copied from any other implementation. The
+only spec-derived constants are the format's own numbers: magic
+bytes, filter/check IDs, the CRC64 polynomial (ECMA-182, reflected),
+and the SHA-256 initial values / round constants (FIPS 180-4).
+
 Everything else in this repository is original ParsaOS work, also under
 GPL-3.0-or-later.
-
-## Package compression dependencies
-
-The AArch64 package reader uses the `lzma-rust2` crate (Apache-2.0) for
-XZ decoding and `zstd-codec` (Apache-2.0) for Zstandard decoding.
-They are Cargo dependencies, not copied source; their license texts are
-distributed with their respective crate sources.

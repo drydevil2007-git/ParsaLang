@@ -1,0 +1,254 @@
+//! ParsaOS x86_64 bring-up stub.
+//!
+//! Boot: Multiboot1 (QEMU `-kernel`), 32-bit entry in `boot.S`-style
+//! global_asm below: identity page tables (1 GiB via 2 MiB pages),
+//! PAE + EFER.LME + paging, 64-bit GDT, far jump to `kernel_main`.
+//! Then: COM1 serial, IDT, PIC remap, PIT at 100 Hz, tick counter.
+
+#![no_std]
+#![no_main]
+
+use core::arch::{asm, global_asm};
+use core::fmt::Write;
+use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+// Multiboot1 header + 32-bit entry -> long mode.
+global_asm!(
+    r#"
+    .section .note.Xen, "a"
+    .align 4
+    .long 4
+    .long 4
+    .long 18
+    .ascii "Xen\0"
+    .long _start
+    .section .multiboot, "a"
+    .align 4
+    .long 0x1BADB002
+    .long 0x0
+    .long -(0x1BADB002)
+
+    .section .bss
+    .align 4096
+pml4: .skip 4096
+pdpt: .skip 4096
+pd:   .skip 4096
+    .align 16
+stack_bottom: .skip 16384
+stack_top:
+
+    .section .rodata
+    .align 8
+gdt64:
+    .quad 0
+    .quad 0x00AF9A000000FFFF
+    .quad 0x00CF92000000FFFF
+gdt64_ptr:
+    .word 23
+    .long gdt64
+
+    .section .text
+    .code32
+    .global _start
+_start:
+    mov esp, offset stack_top
+    // PML4[0] -> PDPT, PDPT[0] -> PD, PD[i] = i*2MiB | present|write|huge
+    mov eax, offset pdpt
+    or eax, 0x3
+    mov [pml4], eax
+    mov eax, offset pd
+    or eax, 0x3
+    mov [pdpt], eax
+    xor ecx, ecx
+1:
+    mov eax, ecx
+    shl eax, 21
+    or eax, 0x83
+    mov [pd + ecx*8], eax
+    inc ecx
+    cmp ecx, 512
+    jne 1b
+    // CR3, PAE, EFER.LME, paging on
+    mov eax, offset pml4
+    mov cr3, eax
+    mov eax, cr4
+    or eax, 1 << 5
+    mov cr4, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 1 << 8
+    wrmsr
+    mov eax, cr0
+    or eax, (1 << 31) | (1 << 0)
+    mov cr0, eax
+    lgdt [gdt64_ptr]
+    jmp 0x08, offset long_mode
+    .code64
+long_mode:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov rsp, offset stack_top
+    call kernel_main
+2:  hlt
+    jmp 2b
+    "#
+);
+
+const COM1: u16 = 0x3F8;
+
+unsafe fn outb(port: u16, val: u8) {
+    asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack));
+}
+unsafe fn inb(port: u16) -> u8 {
+    let v: u8;
+    asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack));
+    v
+}
+unsafe fn io_wait() {
+    outb(0x80, 0);
+}
+
+struct Serial;
+impl Write for Serial {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for b in s.bytes() {
+            unsafe {
+                while inb(COM1 + 5) & 0x20 == 0 {}
+                outb(COM1, b);
+            }
+        }
+        Ok(())
+    }
+}
+
+macro_rules! kprintln {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(Serial, $($arg)*);
+    }};
+}
+
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+// --- IDT ---
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct IdtEntry {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    type_attr: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    zero: u32,
+}
+impl IdtEntry {
+    const fn missing() -> Self {
+        IdtEntry { offset_low: 0, selector: 0, ist: 0, type_attr: 0, offset_mid: 0, offset_high: 0, zero: 0 }
+    }
+    fn set(&mut self, handler: u64) {
+        self.offset_low = handler as u16;
+        self.selector = 0x08;
+        self.ist = 0;
+        self.type_attr = 0x8E; // present, ring0, interrupt gate
+        self.offset_mid = (handler >> 16) as u16;
+        self.offset_high = (handler >> 32) as u32;
+        self.zero = 0;
+    }
+}
+
+static mut IDT: [IdtEntry; 256] = [IdtEntry::missing(); 256];
+
+#[no_mangle]
+pub extern "C" fn timer_handler_rust() {
+    let t = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if t % 100 == 0 {
+        kprintln!("tick {}", t / 100);
+    }
+    unsafe { outb(0x20, 0x20) }; // PIC EOI
+}
+
+#[no_mangle]
+pub extern "C" fn fault_handler_rust() {
+    kprintln!("exception! halting");
+    loop {
+        unsafe { asm!("hlt") };
+    }
+}
+
+extern "C" { fn timer_stub(); fn fault_stub(); }
+global_asm!(r#"
+    .section .text
+    .global timer_stub
+timer_stub:
+    push rax; push rcx; push rdx; push rsi; push rdi; push r8; push r9; push r10; push r11
+    call timer_handler_rust
+    pop r11; pop r10; pop r9; pop r8; pop rdi; pop rsi; pop rdx; pop rcx; pop rax
+    iretq
+    .global fault_stub
+fault_stub:
+    call fault_handler_rust
+1:  hlt
+    jmp 1b
+"#);
+
+#[no_mangle]
+pub extern "C" fn kernel_main() -> ! {
+    unsafe {
+        // COM1 init 38400 8n1
+        outb(COM1 + 1, 0x00);
+        outb(COM1 + 3, 0x80);
+        outb(COM1 + 0, 0x03);
+        outb(COM1 + 1, 0x00);
+        outb(COM1 + 3, 0x03);
+        outb(COM1 + 2, 0xC7);
+        outb(COM1 + 4, 0x0B);
+    }
+    kprintln!("ParsaOS x86_64: hello from x86_64");
+    kprintln!("  milestone x1: multiboot -> long mode, serial, IDT + PIT timer");
+
+    unsafe {
+        for i in 0..32 {
+            IDT[i].set(fault_stub as u64);
+        }
+        IDT[32].set(timer_stub as u64);
+        #[repr(C, packed)]
+        struct IdtPtr { limit: u16, base: u64 }
+        let ptr = IdtPtr { limit: (core::mem::size_of_val(&IDT) - 1) as u16, base: core::ptr::addr_of!(IDT) as u64 };
+        asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack));
+
+        // PIC remap: IRQ0-7 -> 32-39, IRQ8-15 -> 40-47; unmask IRQ0 only
+        outb(0x20, 0x11); io_wait();
+        outb(0xA0, 0x11); io_wait();
+        outb(0x21, 32); io_wait();
+        outb(0xA1, 40); io_wait();
+        outb(0x21, 4); io_wait();
+        outb(0xA1, 2); io_wait();
+        outb(0x21, 1); io_wait();
+        outb(0xA1, 1); io_wait();
+        outb(0x21, 0xFE);
+        outb(0xA1, 0xFF);
+
+        // PIT channel 0, 100 Hz
+        let divisor: u16 = 11932;
+        outb(0x43, 0x36);
+        outb(0x40, (divisor & 0xFF) as u8);
+        outb(0x40, (divisor >> 8) as u8);
+
+        asm!("sti");
+    }
+    kprintln!("  IDT + PIC + PIT 100Hz up, waiting for ticks (hlt)");
+    loop {
+        unsafe { asm!("hlt") };
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    kprintln!("panic: {}", info);
+    loop {
+        unsafe { asm!("hlt") };
+    }
+}

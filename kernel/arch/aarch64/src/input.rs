@@ -20,8 +20,11 @@ use crate::*;
 // or the vendored Persian ISIRI 9147 tables (kernel/input/keymap_fa.rs).
 // Alt+Shift toggles Fa/En, like justOS. Since milestone 11 decoded
 // keys go into a ring buffer for the shell task (below), which owns
-// echo, line editing and the framebuffer terminal; Persian is shaped
-// + joined by the milestone-7 renderer (fb_text_shaped).
+// echo and line editing; the GUI terminal window (milestone 13,
+// gui.rs) renders the shell state, and pointer events dispatch
+// straight to the window manager. This module kept the milestone
+// 6/8 transport + decoding over the PR stack's unified event ring:
+// the key ring + shell task already provided the decoupling.
 
 pub(crate) const VIRTIO_MMIO_BASE: usize = 0x0a00_0000;
 pub(crate) const VIRTIO_MMIO_STRIDE: usize = 0x200;
@@ -78,6 +81,23 @@ pub(crate) struct InputDev {
 
 pub(crate) static mut KBD_DEV: Option<InputDev> = None;
 pub(crate) static mut MOUSE_DEV: Option<InputDev> = None;
+
+/// Pointer capabilities from config space (milestone 8), read by
+/// the GUI mouse handler to scale absolute axes.
+pub(crate) static mut MOUSE_PRESENT: bool = false;
+pub(crate) static mut MOUSE_ABS: bool = true;
+pub(crate) static mut MOUSE_ABS_X: (u32, u32) = (0, 32767);
+pub(crate) static mut MOUSE_ABS_Y: (u32, u32) = (0, 32767);
+
+/// Scale an absolute axis value from the device range to
+/// `0..extent-1`, rounding to nearest so an injected (1000, 451)
+/// lands on (1000, 451).
+pub(crate) fn scale_abs(value: u32, range: (u32, u32), extent: i32) -> i32 {
+    let (min, max) = range;
+    let v = value.clamp(min, max) as u64;
+    let span = (max - min) as u64;
+    (((v - min as u64) * (extent as u64 - 1) + span / 2) / span) as i32
+}
 
 pub(crate) fn vmmio_read(base: usize, off: usize) -> u32 {
     unsafe { mmio_read(base + off) }
@@ -626,3 +646,49 @@ pub(crate) fn kbd_handle_event(ev_type: u16, code: u16, value: u32) {
     }
 }
 
+
+/// Drain completed event buffers from one device's used ring,
+/// dispatch to its handler (keyboard decoder -> key ring, pointer
+/// -> GUI window manager), re-offer the buffers. Called from the
+/// IRQ handler and from the idle loop poll (IRQs masked there).
+pub(crate) fn input_poll(mouse: bool) {
+    let slot = if mouse {
+        &raw mut MOUSE_DEV
+    } else {
+        &raw mut KBD_DEV
+    };
+    let Some(dev) = (unsafe { &mut *slot }) else {
+        return;
+    };
+    // Acknowledge device interrupt if pending (also in IRQ path).
+    let istatus = vmmio_read(dev.base, VMMIO_INTERRUPT_STATUS);
+    if istatus != 0 {
+        vmmio_write(dev.base, VMMIO_INTERRUPT_ACK, istatus);
+    }
+    cache_clean_invalidate(dev.used, PAGE_SIZE);
+    cache_clean_invalidate(dev.buffers, PAGE_SIZE);
+    let used_idx = unsafe { read_volatile((dev.used + 2) as *const u16) } as u64;
+    let mut processed = 0usize;
+    while dev.last_used != used_idx {
+        let slot_idx = (dev.last_used as usize) % dev.qsize;
+        // used ring entry: id u32, len u32 at used+4+slot*8
+        let id = unsafe { read_volatile((dev.used + 4 + slot_idx * 8) as *const u32) } as usize;
+        if id < dev.qsize {
+            let buf = dev.buffers + id * EV_BUF_SIZE;
+            let ev_type = unsafe { read_volatile(buf as *const u16) };
+            let code = unsafe { read_volatile((buf + 2) as *const u16) };
+            let value = unsafe { read_volatile((buf + 4) as *const u32) };
+            if mouse {
+                gui::on_mouse_event(ev_type, code, value);
+            } else {
+                kbd_handle_event(ev_type, code, value);
+            }
+            dev.requeue(id);
+        }
+        dev.last_used = dev.last_used.wrapping_add(1);
+        processed += 1;
+        if processed > dev.qsize * 4 {
+            break; // safety: never spin forever on a corrupt ring
+        }
+    }
+}

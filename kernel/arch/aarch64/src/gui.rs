@@ -1,5 +1,12 @@
 //! Milestone 13: GUI / window manager (integrated from the PR stack
-//! onto the modular kernel).
+//! onto the modular kernel). Milestone 17 redesigns the look after
+//! justOS's design language (docs/design.md in justOS, GPL-3.0):
+//! glass surfaces (#10121A at 84% over a rich mesh wallpaper, thin
+//! light border, top sheen), black/white accent with colour only
+//! for state and app icons, large outer corner radius (26) with
+//! small inner corners, orange close control, and a floating
+//! dynamic dock bar at the bottom. Design tokens borrowed with
+//! attribution in NOTICE.md; rendering code is ParsaOS's own.
 //!
 //! The compositor draws into a second 1280x720 XRGB8888 backbuffer
 //! (900 frames from the frame allocator) and flushes it to the ramfb
@@ -34,12 +41,26 @@ use alloc::string::String;
 use core::sync::atomic::AtomicBool;
 use alloc::vec::Vec;
 
-const TOPBAR_H: i32 = 34;
-const TITLE_H: i32 = 32;
+const TOPBAR_H: i32 = 54;
+const TITLE_H: i32 = 48;
+const WIN_RAD: i32 = 26;
+const DOCK_H: i32 = 72;
+const DOCK_Y: i32 = FB_HEIGHT as i32 - 24 - DOCK_H;
+const DOCK_W: i32 = 452;
+const DOCK_X: i32 = (FB_WIDTH as i32 - DOCK_W) / 2;
+// justOS design tokens (docs/design.md, dark glass).
+const GLASS: u32 = 0x10121A;
+const TEXT: u32 = 0xFFFFFF;
+const MUTED: u32 = 0xB4B4BC;
+const FAINT: u32 = 0xA6A6AE;
+const DIM: u32 = 0xCCCCCC;
+const SUCCESS: u32 = 0x4ADE80;
+const CLOSE_ORANGE: u32 = 0xFF5A1F;
 const LINE_H: i32 = 28;
 const FONT_BASELINE: i32 = 20;
 
 static BACK_ADDR: AtomicU64 = AtomicU64::new(0);
+static WALL_ADDR: AtomicU64 = AtomicU64::new(0);
 static DIRTY: AtomicBool = AtomicBool::new(false);
 static mut GUI_STATE: *mut GuiState = core::ptr::null_mut();
 
@@ -130,11 +151,142 @@ fn scr_rect(x: i32, y: i32, w: i32, h: i32, rgb: u32) {
     }
 }
 
-fn scr_frame(x: i32, y: i32, w: i32, h: i32, rgb: u32) {
-    scr_rect(x, y, w, 2, rgb);
-    scr_rect(x, y + h - 2, w, 2, rgb);
-    scr_rect(x, y, 2, h, rgb);
-    scr_rect(x + w - 2, y, 2, h, rgb);
+
+/// Alpha-blend with 0..=255 alpha (glass surfaces over wallpaper).
+#[inline]
+fn scr_blend255(x: i32, y: i32, rgb: u32, alpha: u32) {
+    if !clip_contains(x, y) || alpha == 0 {
+        return;
+    }
+    let base = BACK_ADDR.load(Ordering::Relaxed) as usize;
+    if base == 0 {
+        return;
+    }
+    unsafe {
+        let p = (base + (y as usize * FB_WIDTH + x as usize) * 4) as *mut u32;
+        if alpha >= 255 {
+            *p = rgb & 0x00FF_FFFF;
+            return;
+        }
+        let dst = *p;
+        let inv = 255 - alpha;
+        let r = (((rgb >> 16) & 0xFF) * alpha + ((dst >> 16) & 0xFF) * inv) / 255;
+        let g = (((rgb >> 8) & 0xFF) * alpha + ((dst >> 8) & 0xFF) * inv) / 255;
+        let b = ((rgb & 0xFF) * alpha + (dst & 0xFF) * inv) / 255;
+        *p = (r << 16) | (g << 8) | b;
+    }
+}
+
+/// Horizontal inset of a rounded rect at row `y` (corner radius r).
+fn corner_inset(y: i32, top: i32, h: i32, r: i32) -> i32 {
+    let dy = if y < top + r {
+        top + r - 1 - y
+    } else if y >= top + h - r {
+        y - (top + h - r)
+    } else {
+        return 0;
+    };
+    if dy >= r {
+        return r;
+    }
+    // inset = r - sqrt(r^2 - dy^2)
+    let mut lo = 0i32;
+    let mut hi = r;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if mid * mid + dy * dy < r * r {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    r - lo
+}
+
+/// Filled rounded rect, alpha-blended (glass). alpha 255 = solid.
+fn scr_rrect(x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32, alpha: u32) {
+    let r = r.min(w / 2).min(h / 2).max(0);
+    for yy in y..y + h {
+        let inset = corner_inset(yy, y, h, r);
+        if alpha >= 255 {
+            scr_rect(x + inset, yy, w - 2 * inset, 1, rgb);
+        } else {
+            for xx in x + inset..x + w - inset {
+                scr_blend255(xx, yy, rgb, alpha);
+            }
+        }
+    }
+}
+
+/// 1px rounded-rect border, alpha-blended.
+fn scr_rframe(x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32, alpha: u32) {
+    let r = r.min(w / 2).min(h / 2).max(0);
+    for yy in y..y + h {
+        let inset = corner_inset(yy, y, h, r);
+        let inset_in = corner_inset(yy, y + 1, h - 2, (r - 1).max(0));
+        if yy == y || yy == y + h - 1 {
+            for xx in x + inset..x + w - inset {
+                scr_blend255(xx, yy, rgb, alpha);
+            }
+        } else {
+            for xx in x + inset..x + 1 + inset_in {
+                scr_blend255(xx, yy, rgb, alpha);
+            }
+            for xx in x + w - 1 - inset_in..x + w - inset {
+                scr_blend255(xx, yy, rgb, alpha);
+            }
+        }
+    }
+}
+
+fn scr_circle(cx: i32, cy: i32, r: i32, rgb: u32, alpha: u32) {
+    for yy in cy - r..=cy + r {
+        for xx in cx - r..=cx + r {
+            let dx = xx - cx;
+            let dy = yy - cy;
+            if dx * dx + dy * dy <= r * r {
+                scr_blend255(xx, yy, rgb, alpha);
+            }
+        }
+    }
+}
+
+/// Thick line (square brush), alpha-blended. For vector icons.
+fn scr_line(x0: i32, y0: i32, x1: i32, y1: i32, thick: i32, rgb: u32, alpha: u32) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+    for i in 0..=steps {
+        let x = x0 + (x1 - x0) * i / steps;
+        let y = y0 + (y1 - y0) * i / steps;
+        for dy in 0..thick {
+            for dx in 0..thick {
+                scr_blend255(x + dx, y + dy, rgb, alpha);
+            }
+        }
+    }
+}
+
+/// Soft drop shadow: stacked translucent rounded rects, offset down.
+fn scr_shadow(x: i32, y: i32, w: i32, h: i32, r: i32) {
+    for i in (1..=10).rev() {
+        scr_rrect(x - i / 2, y + i, w + i, h, r + i / 2, 0x000000, 14);
+    }
+}
+
+/// Glass surface: translucent dark fill, thin light border, top sheen.
+fn scr_glass(x: i32, y: i32, w: i32, h: i32, r: i32, alpha: u32) {
+    scr_rrect(x, y, w, h, r, GLASS, alpha);
+    // Sheen: white fading down from the top edge (justOS 18% -> 0).
+    for i in 0..14 {
+        let a = 46u32.saturating_sub(i as u32 * 3);
+        if a == 0 {
+            break;
+        }
+        let inset = corner_inset(y + i, y, h, r) + 1;
+        for xx in x + inset..x + w - inset {
+            scr_blend255(xx, y + i, 0xFFFFFF, a);
+        }
+    }
+    scr_rframe(x, y, w, h, r, 0xFFFFFF, 34);
 }
 
 /// The atlas is rendered at 36px (milestone 7); this layout's
@@ -150,24 +302,52 @@ fn glyph_advance(ch: char) -> i32 {
 
 /// Draw one glyph with its pen at (x, baseline), returning its advance.
 fn draw_glyph(x: i32, baseline: i32, ch: char, rgb: u32) -> i32 {
+    draw_glyph_s(x, baseline, ch, rgb, 2, 3)
+}
+
+/// Glyph at scale num/den of the 36px atlas (2/3 = 24px body,
+/// 1/1 = 36px display, 1/2 = 18px caption).
+fn draw_glyph_s(x: i32, baseline: i32, ch: char, rgb: u32, num: i32, den: i32) -> i32 {
     let Some(g) = font_fa::glyph(ch) else {
-        return 8;
+        return 8 * num / den;
     };
-    let gx = x + scale23(g.x_off as i32);
-    let gy = baseline + scale23(g.y_off as i32);
-    let dw = scale23(g.w as i32).max(0);
-    let dh = scale23(g.h as i32).max(0);
+    let sc = |v: i32| (v * num).div_euclid(den);
+    let gx = x + sc(g.x_off as i32);
+    let gy = baseline + sc(g.y_off as i32);
+    let dw = sc(g.w as i32).max(0);
+    let dh = sc(g.h as i32).max(0);
     for dy in 0..dh {
-        let row = (dy * 3 / 2) as usize;
+        let row = (dy * den / num) as usize;
         for dx in 0..dw {
-            let col = (dx * 3 / 2) as usize;
+            let col = (dx * den / num) as usize;
             let a = font_fa::alpha(g, col, row);
             if a > 0 {
                 scr_blend(gx + dx, gy + dy, rgb, a);
             }
         }
     }
-    glyph_advance(ch)
+    (glyph_advance(ch) * 3 * num / (2 * den)).max(1)
+}
+
+fn text_width_s(text: &str, num: i32, den: i32) -> i32 {
+    text_width(text) * 3 * num / (2 * den)
+}
+
+/// Shaped text at display/caption scale.
+fn scr_text_s(x: i32, baseline: i32, rgb: u32, text: &str, num: i32, den: i32) -> i32 {
+    let mut cx = x;
+    if rtl::has(text) {
+        for seen in rtl::line(text) {
+            cx += draw_glyph_s(cx, baseline, seen.ch, rgb, num, den);
+        }
+    } else {
+        for ch in text.chars() {
+            if ch >= ' ' {
+                cx += draw_glyph_s(cx, baseline, ch, rgb, num, den);
+            }
+        }
+    }
+    cx - x
 }
 
 /// Draw a (possibly mixed EN/FA) string at pen x and baseline y. Arabic
@@ -460,8 +640,55 @@ fn state() -> &'static mut GuiState {
     unsafe { &mut *GUI_STATE }
 }
 
-/// Allocate the backbuffer and create the initial desktop windows.
-pub(crate) fn init(uart: &mut Uart) -> bool {
+
+/// Rich mesh wallpaper, computed once into its own buffer and
+/// copied each frame: deep navy base, teal glow top-left, violet
+/// glow right, indigo/magenta low, hash dither against banding.
+fn make_wallpaper(base: usize) {
+    fn glow(x: i32, y: i32, cx: i32, cy: i32, rad: i32) -> u32 {
+        let dx = x - cx;
+        let dy = y - cy;
+        let d2 = (dx * dx + dy * dy) as u32;
+        let r2 = (rad * rad) as u32;
+        if d2 >= r2 {
+            0
+        } else {
+            let t = 255 - d2 * 255 / r2;
+            t * t / 255
+        }
+    }
+    for y in 0..FB_HEIGHT as i32 {
+        for x in 0..FB_WIDTH as i32 {
+            // Vertical base: #05070F -> #0B1030 -> #140B2E.
+            let t = y as u32 * 255 / FB_HEIGHT as u32;
+            let mut r = 5 + t * 15 / 255;
+            let mut g = 7 + t * 6 / 255;
+            let mut b = 15 + t * 33 / 255;
+            let add = |r: &mut u32, g: &mut u32, b: &mut u32, cr: u32, cg: u32, cb: u32, a: u32| {
+                *r += cr * a / 255;
+                *g += cg * a / 255;
+                *b += cb * a / 255;
+            };
+            add(&mut r, &mut g, &mut b, 0, 52, 66, glow(x, y, 180, 60, 760));
+            add(&mut r, &mut g, &mut b, 42, 18, 92, glow(x, y, 1180, 140, 820));
+            add(&mut r, &mut g, &mut b, 12, 24, 78, glow(x, y, 640, 780, 900));
+            add(&mut r, &mut g, &mut b, 52, 6, 42, glow(x, y, 1120, 700, 620));
+            add(&mut r, &mut g, &mut b, 0, 36, 30, glow(x, y, 60, 680, 560));
+            // Dither.
+            let h = ((x as u32).wrapping_mul(2654435761) ^ (y as u32).wrapping_mul(40503)) >> 28;
+            let d = h % 3;
+            r = (r + d).min(255);
+            g = (g + d).min(255);
+            b = (b + d).min(255);
+            unsafe {
+                let px = (base + (y as usize * FB_WIDTH + x as usize) * 4) as *mut u32;
+                *px = (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+}
+
+fn alloc_fb_buffer(uart: &mut Uart, what: &str) -> Option<usize> {
     let frames_needed = (FB_WIDTH * FB_HEIGHT * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
     let mut base = 0usize;
     for i in 0..frames_needed {
@@ -470,22 +697,36 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
                 if i == 0 {
                     base = pa;
                 } else if pa != base + i * PAGE_SIZE {
-                    let _ = writeln!(uart, "  gui: backbuffer frames not contiguous");
-                    return false;
+                    let _ = writeln!(uart, "  gui: {} frames not contiguous", what);
+                    return None;
                 }
             }
             None => {
-                let _ = writeln!(uart, "  gui: out of frames for backbuffer");
-                return false;
+                let _ = writeln!(uart, "  gui: out of frames for {}", what);
+                return None;
             }
         }
     }
+    Some(base)
+}
+
+/// Allocate the backbuffer and create the initial desktop windows.
+pub(crate) fn init(uart: &mut Uart) -> bool {
+    let Some(base) = alloc_fb_buffer(uart, "backbuffer") else {
+        return false;
+    };
     BACK_ADDR.store(base as u64, Ordering::Relaxed);
+    let frames_needed = (FB_WIDTH * FB_HEIGHT * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
     let _ = writeln!(
         uart,
         "  gui: backbuffer {}x{} at {:#x} ({} frames)",
         FB_WIDTH, FB_HEIGHT, base, frames_needed
     );
+    if let Some(wall) = alloc_fb_buffer(uart, "wallpaper") {
+        make_wallpaper(wall);
+        WALL_ADDR.store(wall as u64, Ordering::Relaxed);
+        let _ = writeln!(uart, "  gui: mesh wallpaper ready");
+    }
 
     let mut st = Box::new(GuiState::new());
 
@@ -533,54 +774,186 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
 
 fn draw_desktop(st: &GuiState) {
     reset_clip();
-    // Background: deep navy with a few horizontal gradient bands.
-    scr_rect(0, 0, FB_WIDTH as i32, FB_HEIGHT as i32, 0x061226);
-    let bands = 16;
-    for b in 0..bands {
-        let t = b as u32;
-        let r = 0x06 + t * 0x04 / bands as u32;
-        let g = 0x12 + t * 0x08 / bands as u32;
-        let bl = 0x26 + t * 0x14 / bands as u32;
-        let y = TOPBAR_H + (b * (FB_HEIGHT as i32 - TOPBAR_H)) / bands;
-        let h = (FB_HEIGHT as i32 - TOPBAR_H) / bands + 1;
-        scr_rect(0, y, FB_WIDTH as i32, h, (r << 16) | (g << 8) | bl);
-    }
-    // Subtle desktop hint below the windows.
-    scr_text(24, 606, 0x1C5270, "ParsaOS M15 desktop");
-    scr_text(24, 634, 0x163E57, "drag titlebar / click to raise / X closes");
-
-    // Top bar.
-    scr_rect(0, 0, FB_WIDTH as i32, TOPBAR_H, 0x0B1D33);
-    scr_rect(0, TOPBAR_H - 2, FB_WIDTH as i32, 2, 0x2EC4B6);
-    scr_text(16, 24, 0x7FD4FF, "ParsaOS 0.15");
-    let layout = if unsafe { SHELL_FA } {
-        "layout: FA"
+    // Wallpaper (precomputed mesh) or flat fallback.
+    let wall = WALL_ADDR.load(Ordering::Relaxed) as usize;
+    let back = BACK_ADDR.load(Ordering::Relaxed) as usize;
+    if wall != 0 && back != 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(wall as *const u32, back as *mut u32, FB_PIXELS);
+        }
     } else {
-        "layout: EN"
-    };
-    scr_text(190, 24, 0xFFD166, layout);
-    let focus_name = st
-        .focused_id()
-        .and_then(|id| st.find(id))
-        .map(|w| w.kind.name())
-        .unwrap_or("desktop");
-    scr_text(390, 24, 0xD7E8F5, &format!("focus: {}", focus_name));
-    scr_text(
-        580,
-        24,
-        0xFFD166,
-        &format!(
-            "tasks A={} B={} C={} sw={}",
-            TASK_COUNTERS[0].load(Ordering::Relaxed),
-            TASK_COUNTERS[1].load(Ordering::Relaxed),
-            TASK_COUNTERS[2].load(Ordering::Relaxed),
-            SCHED_SWITCHES.load(Ordering::Relaxed)
-        ),
-    );
+        scr_rect(0, 0, FB_WIDTH as i32, FB_HEIGHT as i32, 0x0B1030);
+    }
+    // Big quiet wordmark low-left, above the dock.
+    let wm_w = text_width_s("پارسا", 1, 1);
+    scr_text_s(FB_WIDTH as i32 - 40 - wm_w, DOCK_Y - 30, 0x4A3D7A, "پارسا", 1, 1);
+    let wm2 = text_width("ParsaOS");
+    scr_text(FB_WIDTH as i32 - 40 - wm2, DOCK_Y - 8, 0x5A4E8F, "ParsaOS");
+
+    // Top-left glass pill: brand.
+    scr_shadow(16, 12, 252, 38, 19);
+    scr_glass(16, 12, 252, 38, 19, 200);
+    scr_circle(38, 31, 9, 0xFFFFFF, 255);
+    let pw2 = text_width("P");
+    scr_text(38 - pw2 / 2, 39, 0x10121A, "P");
+    scr_text(56, 39, TEXT, "ParsaOS");
+    let fa_w = text_width("پارسا");
+    scr_text(252 - fa_w, 39, MUTED, "پارسا");
+
+    // Top-right glass pill: layout + uptime clock.
+    let layout = if unsafe { SHELL_FA } { "FA" } else { "EN" };
     let tick = TICK_COUNT.load(Ordering::Relaxed);
-    let tick_s = format!("tick {}", tick);
-    let tw = text_width(&tick_s);
-    scr_text(FB_WIDTH as i32 - 16 - tw, 24, 0x7FD4FF, &tick_s);
+    let clock = format!("{:02}:{:02}", tick / 60, tick % 60);
+    let pw = 176;
+    let px = FB_WIDTH as i32 - 16 - pw;
+    scr_shadow(px, 12, pw, 38, 19);
+    scr_glass(px, 12, pw, 38, 19, 200);
+    scr_circle(px + 24, 31, 5, SUCCESS, 255);
+    scr_text(px + 40, 39, TEXT, layout);
+    let cw = text_width(&clock);
+    scr_text(px + pw - 16 - cw, 39, MUTED, &clock);
+    let _ = st;
+}
+
+/// Dock app slots: (kind index) 0 terminal, 1 files, 2 ParsaLang, 3 settings.
+fn dock_icon_rect(i: i32) -> (i32, i32, i32, i32) {
+    let icon = 48;
+    let gap = 16;
+    let x = DOCK_X + 20 + i * (icon + gap);
+    (x, DOCK_Y + 8, icon, icon)
+}
+
+fn draw_dock_icon(i: i32, x: i32, y: i32, hover: bool, pressed: bool) {
+    // Icon tile: coloured rounded square (colour lives in app icons).
+    let (tile, alpha) = match i {
+        0 => (0x1C1C22, 255),
+        1 => (0x0A84FF, 255),
+        2 => (0x8652FF, 255),
+        _ => (0x3A3A42, 255),
+    };
+    if hover {
+        scr_rrect(x - 4, y - 6, 56, 56, 16, 0xFFFFFF, if pressed { 28 } else { 18 });
+    }
+    scr_rrect(x, y, 48, 48, 13, tile, alpha);
+    scr_rframe(x, y, 48, 48, 13, 0xFFFFFF, 40);
+    for k in 0..8 {
+        let inset = corner_inset(y + k, y, 48, 13) + 1;
+        for xx in x + inset..x + 48 - inset {
+            scr_blend255(xx, y + k, 0xFFFFFF, 30u32.saturating_sub(k as u32 * 4));
+        }
+    }
+    match i {
+        0 => {
+            // Terminal: >_ prompt.
+            scr_line(x + 12, y + 15, x + 22, y + 24, 3, SUCCESS, 255);
+            scr_line(x + 22, y + 24, x + 12, y + 33, 3, SUCCESS, 255);
+            scr_rect(x + 26, y + 32, 12, 3, TEXT);
+        }
+        1 => {
+            // Files: folder.
+            scr_rrect(x + 9, y + 13, 18, 8, 3, 0xFFD60A, 255);
+            scr_rrect(x + 9, y + 18, 30, 19, 4, 0xFFCC02, 255);
+            scr_rrect(x + 9, y + 18, 30, 6, 3, 0xFFE680, 255);
+        }
+        2 => {
+            // ParsaLang: white پ on violet.
+            let w = text_width("پ");
+            scr_text(x + (48 - w) / 2, y + 36, TEXT, "پ");
+        }
+        _ => {
+            // Settings: gear (ring + spokes + hub).
+            for a in 0..8 {
+                let (dx, dy) = [(0,-15),(11,-11),(15,0),(11,11),(0,15),(-11,11),(-15,0),(-11,-11)][a];
+                scr_circle(x + 24 + dx, y + 24 + dy, 4, DIM, 255);
+            }
+            scr_circle(x + 24, y + 24, 12, DIM, 255);
+            scr_circle(x + 24, y + 24, 5, 0x3A3A42, 255);
+        }
+    }
+}
+
+fn draw_dock(st: &GuiState) {
+    reset_clip();
+    scr_shadow(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24);
+    scr_glass(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24, 209);
+    let labels = ["Terminal", "Files", "ParsaLang", "Settings"];
+    for i in 0..4 {
+        let (x, y, w, h) = dock_icon_rect(i);
+        let hover = st.cursor_x >= x - 4 && st.cursor_x < x + w + 4
+            && st.cursor_y >= DOCK_Y && st.cursor_y < DOCK_Y + DOCK_H;
+        draw_dock_icon(i, x, y, hover, hover && st.mouse_down);
+        // Running indicator dot.
+        let running = match i {
+            0 | 2 => st.terminal_open(),
+            1 => st.windows.iter().any(|win| win.kind == WinKind::Viewer),
+            _ => false,
+        };
+        if running {
+            scr_circle(x + 24, DOCK_Y + DOCK_H - 7, 3, TEXT, 255);
+        }
+        if hover {
+            // Tooltip pill above the dock.
+            let label = labels[i as usize];
+            let tw = text_width_s(label, 1, 2);
+            let tx = (x + 24 - tw / 2 - 12).clamp(8, FB_WIDTH as i32 - tw - 32);
+            scr_glass(tx, DOCK_Y - 40, tw + 24, 30, 15, 220);
+            scr_text_s(tx + 12, DOCK_Y - 18, TEXT, label, 1, 2);
+        }
+    }
+    // Divider + clock/layout block on the right of the dock.
+    let dx = DOCK_X + 20 + 4 * 64 + 4;
+    scr_rect(dx, DOCK_Y + 14, 1, DOCK_H - 28, 0x3A3F52);
+    let tick = TICK_COUNT.load(Ordering::Relaxed);
+    let clock = format!("{:02}:{:02}", tick / 60, tick % 60);
+    scr_text_s(dx + 24, DOCK_Y + 40, TEXT, &clock, 1, 1);
+    let layout = if unsafe { SHELL_FA } { "فارسی · FA" } else { "English · EN" };
+    scr_text_s(dx + 24, DOCK_Y + 62, MUTED, layout, 1, 2);
+}
+
+/// Dock click: returns true if the click landed on the dock.
+fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
+    if x < DOCK_X || x >= DOCK_X + DOCK_W || y < DOCK_Y || y >= DOCK_Y + DOCK_H {
+        return false;
+    }
+    for i in 0..4 {
+        let (ix, iy, iw, ih) = dock_icon_rect(i);
+        if x >= ix - 4 && x < ix + iw + 4 && y >= iy - 6 && y < iy + ih + 8 {
+            match i {
+                0 | 2 => {
+                    serial_line("[gui]", "dock terminal");
+                    // open_terminal needs &mut state; inline its logic.
+                    if st.terminal_open() {
+                        if let Some(id) = st.windows.iter()
+                            .find(|w| w.kind == WinKind::Terminal).map(|w| w.id)
+                        {
+                            st.raise(id);
+                        }
+                    } else {
+                        let id = st.alloc_id();
+                        st.windows.push(Window {
+                            id, kind: WinKind::Terminal,
+                            title: String::from("Terminal - ParsaOS shell"),
+                            path: String::new(), x: 36, y: 58, w: 620, h: 470,
+                        });
+                        serial_line("[gui]", &format!("open terminal (id {})", id));
+                    }
+                }
+                1 => {
+                    serial_line("[gui]", "dock files");
+                    st.open_viewer("/notes/fa.txt");
+                }
+                _ => {
+                    serial_line("[gui]", "dock settings");
+                    st.open_viewer("/readme");
+                }
+            }
+            mark_dirty();
+            return true;
+        }
+    }
+    serial_line("[gui]", "dock click");
+    mark_dirty();
+    true
 }
 
 /// Draw one line shaped + bidi-ordered between `left` and `right`
@@ -644,7 +1017,7 @@ fn draw_window_text_line(text: &str, left: i32, right: i32, top: i32, rgb: u32) 
 }
 
 fn draw_terminal(st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
-    scr_rect(cx0, cy0, cx1 - cx0, cy1 - cy0, 0x07131F);
+    scr_rrect(cx0, cy0, cx1 - cx0, cy1 - cy0, 14, 0x000000, 96);
     // History + edit line are owned by the shell task (shell.rs);
     // rendering runs with IRQs masked, so they cannot change here.
     let (history, line, fa) = unsafe {
@@ -660,9 +1033,9 @@ fn draw_terminal(st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1:
     for (i, text) in history[start..].iter().enumerate() {
         let top = cy0 + 4 + i as i32 * LINE_H;
         let color = if text.starts_with("parsa> ") {
-            0x7FD4FF
+            SUCCESS
         } else {
-            0xD7E8F5
+            DIM
         };
         draw_text_shaped(cx0 + 8, cx1 - 8, top + FONT_BASELINE, color, text, fa, false);
     }
@@ -673,23 +1046,23 @@ fn draw_terminal(st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1:
         cx0 + 8,
         cx1 - 8,
         top + FONT_BASELINE,
-        0xFFFFFF,
+        TEXT,
         &prompt,
         fa,
         true,
     );
     if st.focused_id() == Some(win.id) {
-        scr_rect(cursor_x, top + 4, 2, 20, 0x2EC4B6);
+        scr_rect(cursor_x, top + 4, 2, 20, SUCCESS);
     }
 }
 
 fn draw_viewer(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
-    // Paper-colored content area so the Persian shaping is easy to read.
-    scr_rect(cx0, cy0, cx1 - cx0, cy1 - cy0, 0xF7F3EA);
+    // Dark well inside the glass (justOS well: black 35%).
+    scr_rrect(cx0, cy0, cx1 - cx0, cy1 - cy0, 14, 0x000000, 96);
     let content = crate::ramfs::ramfs().read_string(&win.path);
     match content {
         None => {
-            draw_window_text_line("file not found", cx0 + 10, cx1 - 10, cy0 + 8, 0xA02020);
+            draw_window_text_line("file not found", cx0 + 10, cx1 - 10, cy0 + 8, 0xF87171);
         }
         Some(text) => {
             let mut y = cy0 + 8;
@@ -698,39 +1071,52 @@ fn draw_viewer(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: 
                 if y + LINE_H > cy1 {
                     break;
                 }
-                draw_window_text_line(line, cx0 + 10, cx1 - 10, y, 0x16202B);
+                draw_window_text_line(line, cx0 + 10, cx1 - 10, y, 0xEDEDF2);
                 y += LINE_H;
                 shown += 1;
             }
             if shown == 0 {
-                draw_window_text_line("(empty)", cx0 + 10, cx1 - 10, cy0 + 8, 0x555555);
+                draw_window_text_line("(empty)", cx0 + 10, cx1 - 10, cy0 + 8, FAINT);
             }
         }
     }
 }
 
 fn draw_window(st: &GuiState, win: &Window, focused: bool) {
-    // Drop shadow.
-    set_clip(0, 0, FB_WIDTH as i32, FB_HEIGHT as i32);
-    scr_rect(win.x + 6, win.y + 6, win.w, win.h, 0x030A14);
-    // Window body + border.
-    set_clip(win.x, win.y, win.x + win.w, win.y + win.h);
-    scr_rect(win.x, win.y, win.w, win.h, 0x0E2238);
-    scr_frame(win.x, win.y, win.w, win.h, if focused { 0x2EC4B6 } else { 0x2A4A66 });
-    // Titlebar.
-    let bar = if focused { 0x164A6A } else { 0x14293E };
-    scr_rect(win.x + 2, win.y + 2, win.w - 4, TITLE_H - 2, bar);
-    scr_text(win.x + 12, win.y + 23, 0xF2F8FF, &win.title);
-    // Close box.
-    let cb = 0xC0392B;
-    scr_rect(win.x + win.w - 28, win.y + 6, 20, 20, cb);
-    scr_text(win.x + win.w - 25, win.y + 24, 0xFFFFFF, "x");
-
-    // Content.
-    let cx0 = win.x + 2;
-    let cy0 = win.y + TITLE_H;
-    let cx1 = win.x + win.w - 2;
-    let cy1 = win.y + win.h - 2;
+    reset_clip();
+    scr_shadow(win.x, win.y, win.w, win.h, WIN_RAD);
+    // Glass body; unfocused windows sit a little more transparent.
+    scr_glass(win.x, win.y, win.w, win.h, WIN_RAD, if focused { 218 } else { 196 });
+    if focused {
+        scr_rframe(win.x, win.y, win.w, win.h, WIN_RAD, 0xFFFFFF, 56);
+    }
+    // Titlebar: app icon chip + title left, orange close right.
+    let (chip, glyph) = match win.kind {
+        WinKind::Terminal => (0x1C1C22, ">"),
+        WinKind::Viewer => (0x0A84FF, "F"),
+    };
+    scr_rrect(win.x + 16, win.y + 10, 28, 28, 8, chip, 255);
+    scr_rframe(win.x + 16, win.y + 10, 28, 28, 8, 0xFFFFFF, 40);
+    let gw = text_width(glyph);
+    scr_text(win.x + 16 + (28 - gw) / 2, win.y + 32,
+             if win.kind == WinKind::Terminal { SUCCESS } else { TEXT }, glyph);
+    scr_text(win.x + 56, win.y + 32, if focused { TEXT } else { MUTED }, &win.title);
+    // Close: orange circle with x (justOS CTL_CLOSE), hit area unchanged.
+    let ccx = win.x + win.w - 24;
+    let ccy = win.y + TITLE_H / 2;
+    let hover = (st.cursor_x - ccx).abs() <= 14 && (st.cursor_y - ccy).abs() <= 14;
+    scr_circle(ccx, ccy, if hover { 13 } else { 12 }, CLOSE_ORANGE, 255);
+    scr_line(ccx - 4, ccy - 4, ccx + 3, ccy + 3, 2, TEXT, 255);
+    scr_line(ccx + 3, ccy - 4, ccx - 4, ccy + 3, 2, TEXT, 255);
+    // Title separator.
+    for xx in win.x + 16..win.x + win.w - 16 {
+        scr_blend255(xx, win.y + TITLE_H - 1, 0xFFFFFF, 22);
+    }
+    // Content well, inset on the 8px grid (small inner corners).
+    let cx0 = win.x + 12;
+    let cy0 = win.y + TITLE_H + 4;
+    let cx1 = win.x + win.w - 12;
+    let cy1 = win.y + win.h - 12;
     set_clip(cx0, cy0, cx1, cy1);
     match win.kind {
         WinKind::Terminal => draw_terminal(st, win, cx0, cy0, cx1, cy1),
@@ -764,7 +1150,7 @@ const CURSOR: [&str; 20] = [
 
 fn draw_cursor(st: &GuiState) {
     reset_clip();
-    let fill = if st.mouse_down { 0x7FD4FF } else { 0xFFFFFF };
+    let fill = if st.mouse_down { 0xB4B4BC } else { 0xFFFFFF };
     for (row, line) in CURSOR.iter().enumerate() {
         for (col, ch) in line.bytes().enumerate() {
             match ch {
@@ -795,6 +1181,7 @@ pub(crate) fn render() {
         let win = &st.windows[i];
         draw_window(st, win, focused == Some(win.id));
     }
+    draw_dock(st);
     draw_cursor(st);
     screen_flush();
     unsafe { core::arch::asm!("msr DAIF, {}", in(reg) daif) };
@@ -826,7 +1213,7 @@ fn on_mouse_sync(st: &mut GuiState) {
     if let Some(drag) = st.drag.take() {
         if let Some(win) = st.find_mut(drag.id) {
             let max_x = FB_WIDTH as i32 - win.w;
-            let max_y = FB_HEIGHT as i32 - win.h;
+            let max_y = DOCK_Y - 8 - win.h;
             win.x = (nx - drag.off_x).clamp(0, max_x);
             win.y = (ny - drag.off_y).clamp(TOPBAR_H, max_y.max(TOPBAR_H));
             let kind = win.kind.name();
@@ -847,6 +1234,9 @@ fn on_mouse_down(st: &mut GuiState) {
     st.mouse_down = true;
     let (x, y) = (st.cursor_x, st.cursor_y);
     serial_line("[mouse]", &format!("click at ({}, {})", x, y));
+    if dock_click(st, x, y) {
+        return;
+    }
     // Hit-test topmost first.
     let hit = st
         .windows

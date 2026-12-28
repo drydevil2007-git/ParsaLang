@@ -861,13 +861,8 @@ fn draw_dock_icon(i: i32, x: i32, y: i32, hover: bool, pressed: bool) {
             scr_text(x + (48 - w) / 2, y + 36, TEXT, "پ");
         }
         _ => {
-            // Settings: gear (ring + spokes + hub).
-            for a in 0..8 {
-                let (dx, dy) = [(0,-15),(11,-11),(15,0),(11,11),(0,15),(-11,11),(-15,0),(-11,-11)][a];
-                scr_circle(x + 24 + dx, y + 24 + dy, 4, DIM, 255);
-            }
-            scr_circle(x + 24, y + 24, 12, DIM, 255);
-            scr_circle(x + 24, y + 24, 5, 0x3A3A42, 255);
+            // Help: opens the README in the file viewer.
+            scr_text(x + 14, y + 36, TEXT, "?");
         }
     }
 }
@@ -876,7 +871,7 @@ fn draw_dock(st: &GuiState) {
     reset_clip();
     scr_shadow(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24);
     scr_glass(DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 24, 209);
-    let labels = ["Terminal", "Files", "ParsaLang", "Settings"];
+    let labels = ["Terminal", "Files", "ParsaLang", "Help"];
     for i in 0..4 {
         let (x, y, w, h) = dock_icon_rect(i);
         let hover = st.cursor_x >= x - 4 && st.cursor_x < x + w + 4
@@ -943,7 +938,7 @@ fn dock_click(st: &mut GuiState, x: i32, y: i32) -> bool {
                     st.open_viewer("/notes/fa.txt");
                 }
                 _ => {
-                    serial_line("[gui]", "dock settings");
+                    serial_line("[gui]", "dock help");
                     st.open_viewer("/readme");
                 }
             }

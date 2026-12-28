@@ -10,9 +10,10 @@ which mirrors the submitted line; "hi ..." is not a command):
   [layout: FA]
   [shell] parsa> hi سلام دنیا ۱۲۳ می‌خواهم
   [shell] unknown command: hi (try help)
-Screenshots saved to ~/workspace/your_files/parsaos-m7.png and
-docs/screenshot-m7.png by default. The shell prompt line must show
-the Persian shaped and joined (milestone 7 renderer), not <U+XXXX>.
+Screenshot saved to ~/workspace/your_files/parsaos-m7.png by default
+(the historical docs/screenshot-m7.png is kept as-is). The GUI
+terminal prompt line must show the Persian shaped and joined
+(milestone 7 renderer), not <U+XXXX>.
 """
 import os
 import socket
@@ -95,9 +96,6 @@ def main():
             proc.kill()
     w, h, _ = ppm_to_png(PPM, OUT)
     print(f"screenshot: {OUT} ({w}x{h})")
-    docs = os.path.join(HERE, "../../../docs/screenshot-m7.png")
-    ppm_to_png(PPM, docs)
-    print(f"screenshot: {docs} ({w}x{h})")
     with open(LOG, encoding="utf-8", errors="replace") as f:
         print(f.read(), end="")
 

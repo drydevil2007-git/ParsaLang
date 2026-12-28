@@ -7,20 +7,20 @@ The tablet is listed BEFORE the keyboard on the QEMU command line on
 purpose: the kernel must tell the two virtio-input devices apart by
 config-space EV_BITS, not by scan order.
 
-Sequence (framebuffer is 1280x720, button is x 860..1180, y 140..196
-in the header since milestone 11 moved it out of the shell terminal):
-  move to (200, 200), left click     -> outside, count stays 0
-  move to (1020, 168) (button centre), left click x3 -> count=3
-  move to (1040, 176), screenshot    -> cursor hovering the button,
-                                        label reads "click me: 3"
+Sequence (framebuffer 1280x720; milestone-13 desktop superseded the
+milestone-8 click button this test originally drove):
+  move to (900, 120), click   -> viewer focused/raised, drag starts
+  move to (940, 150), release -> viewer dragged to (730, 134)
+  move to (300, 70), click    -> terminal focused
+  move to (520, 300)          -> cursor parked in terminal, screenshot
 Expected serial evidence:
   mouse: virtio-tablet 'QEMU Virtio Tablet' ... abs x 0..32767 y 0..32767
-  [mouse] move (200, 200)
-  [mouse] click at (200, 200) outside button, count=0
-  [mouse] move (1020, 168)
-  [mouse] click at (1020, 168) inside button, count=1   (then 2, 3)
-Screenshots saved to ~/workspace/your_files/parsaos-m8.png and
-docs/screenshot-m8.png by default.
+  [mouse] move (900, 120) / click at (900, 120)
+  [gui] focus viewer (id 2), drag end viewer ... -> (730, 134)
+  [gui] focus terminal (id 1)
+Screenshot saved to ~/workspace/your_files/parsaos-m8.png by default
+(the historical docs/screenshot-m8.png is kept as-is).
+Exits non-zero if any check fails.
 """
 import json
 import os
@@ -74,7 +74,29 @@ class Qmp:
             # else: asynchronous event, keep reading
 
     def move(self, x, y):
-        """Absolute move to framebuffer pixel (x, y)."""
+        """Boot ParsaOS with virtio tablet + keyboard, inject pointer events
+via QMP input-send-event (absolute coordinates, 0..32767), capture
+serial log + screenshot.
+
+The tablet is listed BEFORE the keyboard on the QEMU command line on
+purpose: the kernel must tell the two virtio-input devices apart by
+config-space EV_BITS, not by scan order.
+
+Sequence (framebuffer 1280x720; milestone-13 desktop superseded the
+milestone-8 click button this test originally drove):
+  move to (900, 120), click   -> viewer focused/raised, drag starts
+  move to (940, 150), release -> viewer dragged to (730, 134)
+  move to (300, 70), click    -> terminal focused
+  move to (520, 300)          -> cursor parked in terminal, screenshot
+Expected serial evidence:
+  mouse: virtio-tablet 'QEMU Virtio Tablet' ... abs x 0..32767 y 0..32767
+  [mouse] move (900, 120) / click at (900, 120)
+  [gui] focus viewer (id 2), drag end viewer ... -> (730, 134)
+  [gui] focus terminal (id 1)
+Screenshot saved to ~/workspace/your_files/parsaos-m8.png by default
+(the historical docs/screenshot-m8.png is kept as-is).
+Exits non-zero if any check fails.
+"""
         # NB: no "device" field — QEMU 8.2 crashes looking it up with
         # -display none; absolute events route to the tablet anyway.
         self.execute("input-send-event", {
@@ -84,6 +106,13 @@ class Qmp:
                 {"type": "abs", "data": {
                     "axis": "y", "value": round(y * 32767 / (FB_H - 1))}},
             ],
+        })
+        time.sleep(0.35)
+
+    def btn(self, down, button="left"):
+        self.execute("input-send-event", {
+            "events": [{"type": "btn", "data": {
+                "down": down, "button": button}}],
         })
         time.sleep(0.35)
 
@@ -110,16 +139,16 @@ def main():
         "-kernel", KERNEL,
     ])
     try:
-        time.sleep(2.5)  # boot + heap test + input init
+        time.sleep(2.5)  # boot + heap test + input/gui init
         qmp = Qmp(SOCK)
-        qmp.move(200, 200)
-        qmp.click()               # outside the button
-        qmp.move(1020, 168)       # button centre
-        qmp.click()
-        qmp.click()
-        qmp.click()               # count = 3
-        qmp.move(1040, 176)       # hover, cursor visible on the button
-        time.sleep(0.5)
+        qmp.move(900, 120)        # viewer titlebar
+        qmp.btn(True)             # focus/raise + drag start
+        qmp.move(940, 150)        # drag (clamped at right edge)
+        qmp.btn(False)            # drag end -> viewer at (730, 134)
+        qmp.move(300, 70)         # terminal titlebar
+        qmp.click()               # focus terminal
+        qmp.move(520, 300)       # park cursor for the screenshot
+        time.sleep(0.8)
         qmp.execute("screendump", {"filename": PPM})
         time.sleep(0.5)
         qmp.execute("quit")
@@ -130,11 +159,26 @@ def main():
             proc.kill()
     w, h, _ = ppm_to_png(PPM, OUT)
     print(f"screenshot: {OUT} ({w}x{h})")
-    docs = os.path.join(HERE, "../../../docs/screenshot-m8.png")
-    ppm_to_png(PPM, docs)
-    print(f"screenshot: {docs} ({w}x{h})")
     with open(LOG, encoding="utf-8", errors="replace") as f:
-        print(f.read(), end="")
+        log = f.read()
+    print(log, end="")
+    checks = [
+        "mouse: virtio-tablet 'QEMU Virtio Tablet'",
+        "[mouse] move (900, 120)",
+        "[mouse] click at (900, 120)",
+        "[gui] focus viewer (id 2)",
+        "[gui] drag end viewer at (940, 150) -> (730, 134)",
+        "[gui] focus terminal (id 1)",
+        "[mouse] move (520, 300)",
+        "tick ",
+    ]
+    failed = [c for c in checks if c not in log]
+    for c in checks:
+        print(f"{'ok  ' if c in log else 'FAIL'} {c}")
+    if failed or (w, h) != (FB_W, FB_H):
+        print(f"mouse test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
+        sys.exit(1)
+    print("mouse test: PASS")
 
 
 if __name__ == "__main__":

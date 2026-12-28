@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot ParsaOS, drive the milestone-11 shell via QEMU monitor
+"""Boot ParsaOS, drive the shell in the GUI terminal window via QEMU monitor
 sendkey, capture serial log + screenshot, assert on the log.
 
 Sequence (EN unless noted): help, ls, cat /welcome.txt,
@@ -15,11 +15,11 @@ Expected serial evidence (shell mirrors every line as [shell] ...):
   [shell] notes/  readme  welcome.txt
   [shell] سلام، به پارسا خوش آمدید
   [layout: FA] ... [shell] parsa> echo سلام ... [layout: EN]
-  [shell] wrote /notes/hello.txt (9 bytes)
+  [shell] wrote /notes/hello.txt (8 bytes)
   [shell] hi-parsa
-  [shell] ParsaOS 0.11 aarch64 (QEMU virt) ramfs+shell
-Screenshots: ~/workspace/your_files/parsaos-m11.png and
-docs/screenshot-m11.png. Exits non-zero if any check fails.
+  [shell] ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm
+Screenshot: ~/workspace/your_files/parsaos-m11.png (the historical
+docs/screenshot-m11.png is kept as-is). Exits non-zero on failure.
 """
 import os
 import socket
@@ -114,9 +114,6 @@ def main():
             proc.kill()
     w, h, _ = ppm_to_png(PPM, OUT)
     print(f"screenshot: {OUT} ({w}x{h})")
-    docs = os.path.join(HERE, "../../../docs/screenshot-m11.png")
-    ppm_to_png(PPM, docs)
-    print(f"screenshot: {docs} ({w}x{h})")
     with open(LOG, encoding="utf-8", errors="replace") as f:
         log = f.read()
     print(log, end="")
@@ -124,17 +121,17 @@ def main():
         "ramfs: 4 files seeded",
         "[shell] ParsaOS shell ready",
         "[shell] parsa> help",
-        "[shell]   ls [dir]        list ramfs files",
+        "[shell]   ls [dir]         list ramfs files",
         "[shell] notes/  readme  welcome.txt",
         "[shell] سلام، به پارسا خوش آمدید",
         "[layout: FA]",
         "[shell] parsa> echo سلام",
         "[shell] سلام",
         "[layout: EN]",
-        "[shell] wrote /notes/hello.txt (9 bytes)",
+        "[shell] wrote /notes/hello.txt (8 bytes)",
         "[shell] fa.txt  hello.txt  todo.txt",
         "[shell] hi-parsa",
-        "[shell] ParsaOS 0.11 aarch64 (QEMU virt) ramfs+shell",
+        "[shell] ParsaOS 0.15 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm",
         "[shell] up ",
         "[shell] parsa> clear",
         "tick ",  # timer/scheduler still alive alongside shell

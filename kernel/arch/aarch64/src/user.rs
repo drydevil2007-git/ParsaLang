@@ -2,6 +2,8 @@
 
 use crate::*;
 
+use alloc::vec::Vec;
+
 // ---------------------------------------------------------------------
 // Userspace — milestone 10: EL0 processes + svc syscalls.
 //
@@ -253,6 +255,7 @@ pub(crate) fn user_spawn(pid: u64, mode: u64, name: &'static str, uart: &mut Uar
         pid,
         USER_STACK_TOP as u64,
         l1 as u64,
+        PROFILE_NATIVE,
         uart,
     )
 }
@@ -271,9 +274,126 @@ pub(crate) fn user_init(uart: &mut Uart) {
     }
 }
 
-/// Is [ptr, ptr+len) entirely inside mapped readable user pages?
-/// Checked page by page so a range spanning the guard hole (or any
-/// kernel/MMIO address) is rejected before the kernel copies a byte.
+/// One EL0-accessible page found by walking a process page table.
+pub(crate) struct UserPage {
+    pub(crate) pa: usize, // frame base (identity-mapped for EL1)
+    pub(crate) writable: bool,
+    pub(crate) executable: bool,
+}
+
+/// Translate `va` in the address space rooted at `ttbr0` (m18:
+/// generalized from the m10 fixed code/data/stack pages so the ELF
+/// loader's arbitrary segment/stack/brk/mmap pages validate the
+/// same way). Kernel identity blocks have AP=00, so they translate
+/// to None here — EL0 cannot reach them, and neither can a syscall
+/// copy that goes through this walk.
+pub(crate) fn user_translate(ttbr0: u64, va: u64) -> Option<UserPage> {
+    if va >= (1u64 << 39) {
+        return None; // T0SZ=25: 39-bit VA space
+    }
+    let desc_at = |table: u64, idx: u64| -> u64 {
+        unsafe { read_volatile((table + idx * 8) as *const u64) }
+    };
+    let page_of = |desc: u64, offset_mask: u64| -> Option<UserPage> {
+        let ap = (desc >> 6) & 0b11;
+        if ap != 0b01 && ap != 0b11 {
+            return None; // EL0 has no access (kernel blocks)
+        }
+        Some(UserPage {
+            pa: ((desc & 0x0000_ffff_ffff_f000) | (va & offset_mask)) as usize
+                & !(PAGE_SIZE - 1),
+            writable: ap == 0b01,
+            executable: desc & DESC_UXN == 0,
+        })
+    };
+    let l1 = desc_at(ttbr0, (va >> 30) & 0x1ff);
+    if l1 & DESC_VALID == 0 {
+        return None;
+    }
+    if l1 & DESC_TABLE == 0 {
+        return page_of(l1, 0x3fff_ffff); // 1 GiB block
+    }
+    let l2 = desc_at(l1 & 0x0000_ffff_ffff_f000, (va >> 21) & 0x1ff);
+    if l2 & DESC_VALID == 0 {
+        return None;
+    }
+    if l2 & DESC_TABLE == 0 {
+        return page_of(l2, 0x1f_ffff); // 2 MiB block
+    }
+    let l3 = desc_at(l2 & 0x0000_ffff_ffff_f000, (va >> 12) & 0x1ff);
+    if l3 & DESC_VALID == 0 {
+        return None;
+    }
+    page_of(l3, 0xfff)
+}
+
+pub(crate) fn current_ttbr0() -> u64 {
+    unsafe {
+        let tasks = &raw const TASKS;
+        (*tasks)[SCHED_CURRENT].ttbr0
+    }
+}
+
+/// Copy from the current process's user memory. Every page is
+/// validated by the walk first-class (chunked per page), then read
+/// through the frame's identity PA — never through the user VA, so
+/// a bad pointer can only produce `false`, never a kernel fault.
+pub(crate) fn copy_from_user(dst: &mut [u8], va: u64) -> bool {
+    let ttbr0 = current_ttbr0();
+    let mut done = 0usize;
+    while done < dst.len() {
+        let cur = match va.checked_add(done as u64) {
+            Some(v) => v,
+            None => return false,
+        };
+        let page = match user_translate(ttbr0, cur) {
+            Some(p) => p,
+            None => return false,
+        };
+        let off = (cur as usize) & (PAGE_SIZE - 1);
+        let n = core::cmp::min(PAGE_SIZE - off, dst.len() - done);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (page.pa + off) as *const u8,
+                dst.as_mut_ptr().add(done),
+                n,
+            );
+        }
+        done += n;
+    }
+    true
+}
+
+/// Copy to the current process's user memory (pages must be
+/// EL0-writable; read-only code pages reject the copy).
+pub(crate) fn copy_to_user(va: u64, src: &[u8]) -> bool {
+    let ttbr0 = current_ttbr0();
+    let mut done = 0usize;
+    while done < src.len() {
+        let cur = match va.checked_add(done as u64) {
+            Some(v) => v,
+            None => return false,
+        };
+        let page = match user_translate(ttbr0, cur) {
+            Some(p) if p.writable => p,
+            _ => return false,
+        };
+        let off = (cur as usize) & (PAGE_SIZE - 1);
+        let n = core::cmp::min(PAGE_SIZE - off, src.len() - done);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.as_ptr().add(done),
+                (page.pa + off) as *mut u8,
+                n,
+            );
+        }
+        done += n;
+    }
+    true
+}
+
+/// Is [ptr, ptr+len) entirely inside mapped EL0-readable pages of
+/// the current process? (m10 fixed pages, m18 ELF pages alike.)
 pub(crate) fn user_range_readable(ptr: u64, len: u64) -> bool {
     if len == 0 {
         return true;
@@ -282,17 +402,185 @@ pub(crate) fn user_range_readable(ptr: u64, len: u64) -> bool {
         Some(e) => e,
         None => return false,
     };
+    let ttbr0 = current_ttbr0();
     let mut page = ptr & !(PAGE_SIZE as u64 - 1);
     while page < end {
-        if page != USER_CODE_VA as u64
-            && page != USER_DATA_VA as u64
-            && page != USER_STACK_VA as u64
-        {
+        if user_translate(ttbr0, page).is_none() {
             return false;
         }
         page += PAGE_SIZE as u64;
     }
     true
+}
+
+/// Fresh process address space (m18, shared shape with m10): private
+/// L1 with the kernel identity blocks copied in EL1-only. Allocated
+/// frames are recorded in `frames` so the owner can reap them.
+pub(crate) fn new_user_address_space(frames: &mut Vec<usize>) -> Option<usize> {
+    let l1 = alloc_zeroed_frame()?;
+    frames.push(l1);
+    unsafe {
+        let kernel_l1 = &raw const L1_TABLE.0;
+        let t1 = l1 as *mut u64;
+        write_volatile(t1.add(0), (*kernel_l1)[0]);
+        write_volatile(t1.add(1), (*kernel_l1)[1]);
+        asm!("dsb sy");
+    }
+    Some(l1)
+}
+
+/// Ensure a 4K EL0 page is mapped at `va` in the space rooted at
+/// `l1`, allocating zeroed frames (tables + page, recorded in
+/// `frames`) as needed. If the page already exists (ELF segments
+/// sharing a page), permissions merge — except W^X always wins:
+/// a page that becomes writable loses execute. Returns
+/// (frame PA, newly_mapped).
+pub(crate) fn ensure_user_page(
+    l1: usize,
+    va: u64,
+    writable: bool,
+    executable: bool,
+    frames: &mut Vec<usize>,
+) -> Option<(usize, bool)> {
+    if va < USER_BASE as u64 || va >= (1u64 << 39) {
+        return None; // below USER_BASE is the kernel identity map
+    }
+    unsafe {
+        // Walk/create L2, then L3.
+        let t1 = l1 as *mut u64;
+        let i1 = ((va >> 30) & 0x1ff) as usize;
+        let mut d1 = read_volatile(t1.add(i1));
+        if d1 & DESC_VALID == 0 {
+            let l2 = alloc_zeroed_frame()?;
+            frames.push(l2);
+            d1 = (l2 as u64) | DESC_VALID | DESC_TABLE;
+            write_volatile(t1.add(i1), d1);
+        }
+        if d1 & DESC_TABLE == 0 {
+            return None; // block mapping in the way (kernel region)
+        }
+        let t2 = (d1 & 0x0000_ffff_ffff_f000) as *mut u64;
+        let i2 = ((va >> 21) & 0x1ff) as usize;
+        let mut d2 = read_volatile(t2.add(i2));
+        if d2 & DESC_VALID == 0 {
+            let l3 = alloc_zeroed_frame()?;
+            frames.push(l3);
+            d2 = (l3 as u64) | DESC_VALID | DESC_TABLE;
+            write_volatile(t2.add(i2), d2);
+        }
+        if d2 & DESC_TABLE == 0 {
+            return None;
+        }
+        let t3 = (d2 & 0x0000_ffff_ffff_f000) as *mut u64;
+        let i3 = ((va >> 12) & 0x1ff) as usize;
+        let d3 = read_volatile(t3.add(i3));
+        if d3 & DESC_VALID != 0 {
+            let pa = (d3 & 0x0000_ffff_ffff_f000) as usize;
+            let was_writable = (d3 >> 6) & 0b11 == 0b01;
+            let was_exec = d3 & DESC_UXN == 0;
+            let w = was_writable || writable;
+            let x = (was_exec || executable) && !w;
+            let ap = if w { DESC_AP_EL0_RW } else { DESC_AP_EL0_RO };
+            write_volatile(t3.add(i3), user_page_desc(pa as u64, ap, x));
+            asm!("dsb sy");
+            return Some((pa, false));
+        }
+        let pa = alloc_zeroed_frame()?;
+        frames.push(pa);
+        let ap = if writable {
+            DESC_AP_EL0_RW
+        } else {
+            DESC_AP_EL0_RO
+        };
+        let x = executable && !writable;
+        write_volatile(t3.add(i3), user_page_desc(pa as u64, ap, x));
+        asm!("dsb sy");
+        Some((pa, true))
+    }
+}
+
+/// Remove the 4K mapping at `va`; returns its frame PA (the caller
+/// frees it / drops it from its frame list). TLB flush is the
+/// caller's job (`flush_tlb`), once per batch.
+pub(crate) fn unmap_user_page(l1: usize, va: u64) -> Option<usize> {
+    if va < USER_BASE as u64 {
+        return None;
+    }
+    unsafe {
+        let d1 = read_volatile((l1 as *mut u64).add(((va >> 30) & 0x1ff) as usize));
+        if d1 & DESC_VALID == 0 || d1 & DESC_TABLE == 0 {
+            return None;
+        }
+        let t2 = (d1 & 0x0000_ffff_ffff_f000) as *mut u64;
+        let d2 = read_volatile(t2.add(((va >> 21) & 0x1ff) as usize));
+        if d2 & DESC_VALID == 0 || d2 & DESC_TABLE == 0 {
+            return None;
+        }
+        let t3 = (d2 & 0x0000_ffff_ffff_f000) as *mut u64;
+        let i3 = ((va >> 12) & 0x1ff) as usize;
+        let d3 = read_volatile(t3.add(i3));
+        if d3 & DESC_VALID == 0 {
+            return None;
+        }
+        write_volatile(t3.add(i3), 0);
+        asm!("dsb sy");
+        Some((d3 & 0x0000_ffff_ffff_f000) as usize)
+    }
+}
+
+/// Change permissions of an already-mapped user page (mprotect).
+pub(crate) fn set_user_page_perms(l1: usize, va: u64, writable: bool, executable: bool) -> bool {
+    match user_translate(l1 as u64, va) {
+        Some(p) => {
+            // Rewriting via ensure would merge (never drop write);
+            // write the descriptor directly instead.
+            unsafe {
+                let d1 = read_volatile((l1 as *mut u64).add(((va >> 30) & 0x1ff) as usize));
+                let t2 = (d1 & 0x0000_ffff_ffff_f000) as *mut u64;
+                let d2 = read_volatile(t2.add(((va >> 21) & 0x1ff) as usize));
+                if d2 & DESC_TABLE == 0 {
+                    return false;
+                }
+                let t3 = (d2 & 0x0000_ffff_ffff_f000) as *mut u64;
+                let ap = if writable {
+                    DESC_AP_EL0_RW
+                } else {
+                    DESC_AP_EL0_RO
+                };
+                write_volatile(
+                    t3.add(((va >> 12) & 0x1ff) as usize),
+                    user_page_desc(p.pa as u64, ap, executable && !writable),
+                );
+                asm!("dsb sy");
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn flush_tlb() {
+    unsafe {
+        asm!("dsb sy");
+        asm!("tlbi vmalle1is");
+        asm!("dsb sy");
+        asm!("isb");
+    }
+}
+
+/// Clean D-cache / invalidate I-cache for one frame about to be
+/// executed from EL0 (same dance as the m10 code page).
+pub(crate) fn cache_clean_exec_page(pa: usize) {
+    unsafe {
+        let mut p = pa & !63;
+        while p < pa + PAGE_SIZE {
+            asm!("dc cvau, {}", in(reg) p);
+            asm!("ic ivau, {}", in(reg) p);
+            p += 64;
+        }
+        asm!("dsb sy");
+        asm!("isb");
+    }
 }
 
 pub(crate) fn current_pid() -> u64 {
@@ -307,6 +595,11 @@ pub(crate) fn current_pid() -> u64 {
 /// value is the frame to resume — the same one with x0 = result, or
 /// another task's after yield/exit.
 pub(crate) fn handle_syscall(frame: u64) -> u64 {
+    // Milestone 18: Linux-profile processes speak Linux syscall
+    // numbers; everyone else speaks the native Parsa ABI below.
+    if current_profile() == PROFILE_LINUX {
+        return crate::elf::handle_linux_syscall(frame);
+    }
     let arg = |i: u64| unsafe { read_volatile((frame + i * 8) as *const u64) };
     let set_ret = |v: u64| unsafe { write_volatile(frame as *mut u64, v) };
     let nr = arg(8);
@@ -318,17 +611,21 @@ pub(crate) fn handle_syscall(frame: u64) -> u64 {
             } else if len > 256 || !user_range_readable(ptr, len) {
                 set_ret((-14i64) as u64); // -EFAULT
             } else {
-                // Validated range in EL0 pages; AP lets EL1 read it
-                // (PAN off, see mmu_init). Byte copy, UART out.
-                let mut uart = Uart;
-                for i in 0..len {
-                    let b = unsafe { read_volatile((ptr + i) as *const u8) };
-                    if b == b'\n' {
-                        uart.putc(b'\r');
+                // Copy out through the page-table walk (m18), then
+                // UART out. len <= 256 checked above.
+                let mut buf = [0u8; 256];
+                if !copy_from_user(&mut buf[..len as usize], ptr) {
+                    set_ret((-14i64) as u64); // -EFAULT
+                } else {
+                    let mut uart = Uart;
+                    for &b in &buf[..len as usize] {
+                        if b == b'\n' {
+                            uart.putc(b'\r');
+                        }
+                        uart.putc(b);
                     }
-                    uart.putc(b);
+                    set_ret(len);
                 }
-                set_ret(len);
             }
             frame
         }

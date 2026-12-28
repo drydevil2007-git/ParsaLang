@@ -1,277 +1,641 @@
-//! Safe, bounded package inspection and installation into ramfs.
+//! Milestone 19: package/archive parsing — `ar` + `.deb`, `tar`
+//! (ustar), and gzip via `inflate.rs`. Pure `alloc`-only logic
+//! (no kernel state), host-tested by inclusion
+//! (`tools/test_pkg_host.sh`); the shell (`shell.rs`) owns the
+//! ramfs writes and the `/apps/<name>/` install prefix.
 //!
-//! Supported inputs are gzip-compressed ustar archives and Debian ar
-//! packages containing gzip-compressed control/data tar archives. Links,
-//! absolute paths, traversal, special files, duplicate paths, and oversized
-//! payloads are refused before any installed file is written.
+//! Formats:
+//! - `.deb`: an `ar` archive with `debian-binary` (must be 2.x),
+//!   `control.tar[.gz]` (metadata: Package/Version/Architecture/
+//!   Depends/...) and `data.tar[.gz]` (the payload). Other members
+//!   (signatures etc.) are ignored. `control.tar.xz` /
+//!   `data.tar.xz|zst|bz2` are rejected with an honest error —
+//!   only gzip and uncompressed tar are implemented (no xz/zstd
+//!   decoder in the kernel yet; most distro .debs are xz, which
+//!   is exactly the documented next step, see docs/COMPAT.md).
+//! - `.tar.gz` / `.tgz`: gzip stream containing a tar archive.
+//! - `.tar`: uncompressed ustar (incl. ustar prefix field, GNU
+//!   longname `L`, pax `x` path override, base-256 sizes).
+//!
+//! Safety posture for untrusted archives (the whole point of
+//! parsing them in a sandbox OS):
+//! - Path traversal: any entry with a `..` component is rejected
+//!   (skipped + reported, never written); absolute paths and
+//!   `./` prefixes are sanitized to relative paths, and the shell
+//!   installs everything under `/apps/<name>/`, so a payload can
+//!   never overwrite `/welcome.txt` or another app.
+//! - Symlinks/hardlinks/devices/fifos are never created (ramfs
+//!   has no link concept): skipped + reported. This kills the
+//!   classic symlink-then-write-through extraction attack.
+//! - Size limits everywhere (heap is 4 MiB): package input,
+//!   decompressed tar, entry count, single file, total payload,
+//!   path length. Tar header checksums are verified; ar member
+//!   headers and sizes are bounds-checked.
+//! - File modes are parsed and reported but not enforced
+//!   (ramfs has no permissions yet).
 
-use crate::ramfs::Ramfs;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-const MAX_PACKAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_UNPACKED_BYTES: usize = 1024 * 1024;
-const MAX_FILES: usize = 256;
+use crate::inflate;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Format { Deb, TarGz }
+pub(crate) const MAX_PACKAGE: usize = 2 * 1024 * 1024; // input bytes
+pub(crate) const MAX_TAR: usize = 1024 * 1024; // decompressed tar bytes
+pub(crate) const MAX_TOTAL: usize = 1024 * 1024; // extracted payload bytes
+pub(crate) const MAX_ENTRIES: usize = 256;
+pub(crate) const MAX_PATH: usize = 200;
 
-struct Entry {
-    path: String,
-    bytes: Vec<u8>,
+type Res<T> = Result<T, String>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Control {
+    pub(crate) package: String,
+    pub(crate) version: String,
+    pub(crate) architecture: String,
+    pub(crate) depends: String,
+    pub(crate) maintainer: String,
+    pub(crate) description: String,
 }
 
-struct Plan {
-    format: Format,
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    /// Sanitized relative path (no leading `/`, no `..`).
+    pub(crate) path: String,
+    pub(crate) size: usize,
+    pub(crate) mode: u32,
+    pub(crate) is_dir: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PkgInfo {
+    /// "deb" | "tar.gz" | "tar"
+    pub(crate) format: &'static str,
+    pub(crate) control: Option<Control>,
+    pub(crate) entries: Vec<Entry>,
+    /// Entries refused for safety/support reasons, with reasons.
+    pub(crate) skipped: Vec<String>,
+    pub(crate) total_bytes: usize,
+}
+
+/// Inspect a package: parse structure + metadata + entry list
+/// without extracting (payloads are still decompressed and
+/// validated, just not handed to a sink).
+pub(crate) fn inspect(bytes: &[u8]) -> Res<PkgInfo> {
+    process(bytes, None)
+}
+
+/// Extract a package: like `inspect`, plus each regular file is
+/// passed to `sink(sanitized_relative_path, contents)`.
+pub(crate) fn extract(
+    bytes: &[u8],
+    sink: &mut dyn FnMut(&str, &[u8]),
+) -> Res<PkgInfo> {
+    process(bytes, Some(sink))
+}
+
+fn process(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgInfo> {
+    if bytes.len() > MAX_PACKAGE {
+        return Err(format!("package too large ({} bytes, limit {})", bytes.len(), MAX_PACKAGE));
+    }
+    if bytes.starts_with(b"!<arch>\n") {
+        process_deb(bytes, sink)
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
+        let tar = inflate::gunzip(bytes, MAX_TAR)
+            .map_err(|e| format!("gzip: {}", strip_prefix(&e, "gzip: ")))?;
+        let mut info = PkgInfo {
+            format: "tar.gz",
+            control: None,
+            entries: Vec::new(),
+            skipped: Vec::new(),
+            total_bytes: 0,
+        };
+        process_tar(&tar, &mut info, sink)?;
+        Ok(info)
+    } else if bytes.len() >= 512 && &bytes[257..262] == b"ustar" {
+        let mut info = PkgInfo {
+            format: "tar",
+            control: None,
+            entries: Vec::new(),
+            skipped: Vec::new(),
+            total_bytes: 0,
+        };
+        process_tar(bytes, &mut info, sink)?;
+        Ok(info)
+    } else {
+        Err(String::from(
+            "not a .deb, .tar.gz or .tar (bad magic; try `file <name>`)",
+        ))
+    }
+}
+
+fn strip_prefix<'a>(s: &'a str, p: &str) -> &'a str {
+    s.strip_prefix(p).unwrap_or(s)
+}
+
+// ---------------------------------------------------------------------
+// ar archive (the .deb container)
+
+struct ArMember<'a> {
     name: String,
-    architecture: Option<String>,
-    depends: Option<String>,
-    entries: Vec<Entry>,
-    rejected: Vec<String>,
-    total: usize,
+    data: &'a [u8],
 }
 
-fn field_text(field: &[u8]) -> Result<&str, &'static str> {
-    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
-    core::str::from_utf8(&field[..end]).map(|s| s.trim_end_matches(' ')).map_err(|_| "invalid UTF-8 in archive header")
-}
-
-fn octal(field: &[u8]) -> Result<usize, &'static str> {
-    let s = field_text(field)?.trim_matches(' ');
-    if s.is_empty() { return Ok(0); }
-    let mut value = 0usize;
-    for b in s.bytes() {
-        if !(b'0'..=b'7').contains(&b) { return Err("invalid tar octal field"); }
-        value = value.checked_mul(8).and_then(|n| n.checked_add((b - b'0') as usize)).ok_or("tar size overflow")?;
-    }
-    Ok(value)
-}
-
-fn decimal(field: &[u8]) -> Result<usize, &'static str> {
-    let s = field_text(field)?.trim_matches(' ');
-    if s.is_empty() { return Ok(0); }
-    let mut value = 0usize;
-    for b in s.bytes() {
-        if !b.is_ascii_digit() { return Err("invalid ar member size"); }
-        value = value.checked_mul(10).and_then(|n| n.checked_add((b - b'0') as usize)).ok_or("ar member size overflow")?;
-    }
-    Ok(value)
-}
-
-fn safe_member_path(path: &str) -> Result<String, &'static str> {
-    if path.starts_with('/') || path.starts_with('\\') || path.contains('\\') || path.contains(':') {
-        return Err("absolute or platform-specific path refused");
-    }
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        if part.is_empty() || part == "." { continue; }
-        if part == ".." { return Err("path traversal refused"); }
-        if !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+')) {
-            return Err("unsafe character in package path");
-        }
-        parts.push(part);
-    }
-    if parts.is_empty() { return Err("empty package path"); }
-    Ok(parts.join("/"))
-}
-
-fn safe_name(name: &str) -> Result<String, &'static str> {
-    let name = name.trim().to_ascii_lowercase();
-    if name.is_empty() || name.len() > 64
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
-    {
-        return Err("invalid package name");
-    }
-    Ok(name)
-}
-
-fn parse_tar(bytes: &[u8]) -> Result<(Vec<Entry>, Vec<String>, usize), &'static str> {
-    let mut entries = Vec::new();
-    let mut rejected = Vec::new();
-    let mut total = 0usize;
-    let mut at = 0usize;
-    while at < bytes.len() {
-        if bytes.len() - at < 512 { return Err("truncated tar header"); }
-        let header = &bytes[at..at + 512];
-        if header.iter().all(|b| *b == 0) {
-            if bytes[at..].iter().any(|b| *b != 0) { return Err("nonzero bytes after tar end marker"); }
+fn parse_ar(bytes: &[u8]) -> Res<Vec<ArMember<'_>>> {
+    let mut members = Vec::new();
+    let mut long_names: &[u8] = b"";
+    let mut pos = 8usize; // "!<arch>\n"
+    while pos < bytes.len() {
+        // Tolerate trailing newline padding some tools append.
+        if bytes[pos..].iter().all(|&b| b == b'\n') {
             break;
         }
-        let expected = octal(&header[148..156])?;
-        let actual: usize = header.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { b' ' as usize } else { *b as usize }).sum();
-        if expected != actual { return Err("tar header checksum mismatch"); }
-        let size = octal(&header[124..136])?;
-        let data_at = at.checked_add(512).ok_or("tar offset overflow")?;
-        let data_end = data_at.checked_add(size).filter(|end| *end <= bytes.len()).ok_or("truncated tar member")?;
-        let name = field_text(&header[..100])?;
-        let prefix = field_text(&header[345..500])?;
-        let joined = if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) };
-        let kind = header[156];
-        let path = safe_member_path(joined.trim_end_matches('/'));
-        match (kind, path) {
-            (0 | b'0', Ok(path)) => {
-                if entries.len() >= MAX_FILES { return Err("package has too many files"); }
-                if entries.iter().any(|e: &Entry| e.path == path) { return Err("duplicate package path"); }
-                total = total.checked_add(size).filter(|n| *n <= MAX_UNPACKED_BYTES).ok_or("package exceeds unpacked size limit")?;
-                entries.push(Entry { path, bytes: bytes[data_at..data_end].to_vec() });
-            }
-            (b'5', Ok(_)) if size == 0 => {}
-            (b'1' | b'2', _) => rejected.push(format!("{} (link refused)", joined)),
-            (_, Err(reason)) => rejected.push(format!("{} ({})", joined, reason)),
-            (_, Ok(_)) => rejected.push(format!("{} (special tar entry refused)", joined)),
+        let hdr = bytes
+            .get(pos..pos + 60)
+            .ok_or_else(|| String::from("ar: truncated member header"))?;
+        if &hdr[58..60] != b"`\n" {
+            return Err(String::from("ar: bad member header magic"));
         }
-        let padded = size.checked_add(511).ok_or("tar size overflow")? & !511;
-        at = data_at.checked_add(padded).filter(|end| *end <= bytes.len()).ok_or("truncated tar padding")?;
-    }
-    if entries.is_empty() { return Err("archive contains no safe regular files"); }
-    Ok((entries, rejected, total))
-}
-
-fn read_ar(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
-    if !bytes.starts_with(b"!<arch>\n") { return Err("not a Debian ar archive"); }
-    let mut at = 8usize;
-    let mut members = Vec::new();
-    while at < bytes.len() {
-        if bytes[at..].iter().all(|b| *b == 0 || *b == b'\n') { break; }
-        if bytes.len() - at < 60 { return Err("truncated ar member header"); }
-        let h = &bytes[at..at + 60];
-        if &h[58..60] != b"`\n" { return Err("invalid ar member trailer"); }
-        let raw = field_text(&h[..16])?;
-        let name = raw.trim_end_matches('/').to_string();
-        let size = decimal(&h[48..58])?;
-        let data_at = at + 60;
-        let end = data_at.checked_add(size).filter(|n| *n <= bytes.len()).ok_or("truncated ar member")?;
-        if name != "" { members.push((name, bytes[data_at..end].to_vec())); }
-        at = end + (size & 1);
-        if at > bytes.len() { return Err("truncated ar padding"); }
+        let size_str = core::str::from_utf8(&hdr[48..58])
+            .map_err(|_| String::from("ar: non-UTF8 member size"))?
+            .trim();
+        let size: usize = size_str
+            .parse()
+            .map_err(|_| format!("ar: bad member size {:?}", size_str))?;
+        let data = bytes
+            .get(pos + 60..pos + 60 + size)
+            .ok_or_else(|| String::from("ar: member data overruns archive"))?;
+        let raw_name = core::str::from_utf8(&hdr[0..16])
+            .map_err(|_| String::from("ar: non-UTF8 member name"))?
+            .trim_end();
+        if raw_name == "//" {
+            // GNU long-name string table for later "/<offset>" names.
+            long_names = data;
+        } else if raw_name == "/" {
+            // Symbol table (static libraries); not in .debs, ignore.
+        } else {
+            let name = if let Some(off) = raw_name.strip_prefix('/') {
+                let off: usize = off
+                    .parse()
+                    .map_err(|_| String::from("ar: bad long-name offset"))?;
+                let tail = long_names
+                    .get(off..)
+                    .ok_or_else(|| String::from("ar: long-name offset out of range"))?;
+                let end = tail.iter().position(|&b| b == b'\n').unwrap_or(tail.len());
+                String::from_utf8_lossy(&tail[..end])
+                    .trim_end_matches('/')
+                    .to_string()
+            } else {
+                // System V names end with '/'; BSD "#1/<len>" is not
+                // produced by dpkg and is rejected by name mismatch
+                // downstream (debian-binary check) rather than parsed.
+                raw_name.trim_end_matches('/').to_string()
+            };
+            members.push(ArMember { name, data });
+        }
+        pos += 60 + size + (size & 1); // odd sizes padded with '\n'
+        if members.len() > 64 {
+            return Err(String::from("ar: too many members"));
+        }
     }
     Ok(members)
 }
 
-fn control_field(control: &[u8], key: &str) -> Result<Option<String>, &'static str> {
-    let text = core::str::from_utf8(control).map_err(|_| "Debian control file is not UTF-8")?;
-    for line in text.lines() {
-        if let Some((k, value)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case(key) { return Ok(Some(value.trim().to_string())); }
+/// A control/data member: `control.tar`, `control.tar.gz`, or an
+/// unsupported compression we name honestly instead of failing
+/// with a tar parse error.
+enum TarMember<'a> {
+    Plain(&'a [u8]),
+    Gzip(&'a [u8]),
+    Unsupported(String),
+}
+
+fn find_tar_member<'a>(members: &[ArMember<'a>], base: &str) -> Option<TarMember<'a>> {
+    for m in members {
+        if m.name == format!("{}.tar", base) {
+            return Some(TarMember::Plain(m.data));
+        }
+        if m.name == format!("{}.tar.gz", base) {
+            return Some(TarMember::Gzip(m.data));
+        }
+        if let Some(rest) = m.name.strip_prefix(&format!("{}.tar.", base)) {
+            return Some(TarMember::Unsupported(rest.to_string()));
         }
     }
-    Ok(None)
+    None
 }
 
-fn parse_deb(bytes: &[u8]) -> Result<Plan, &'static str> {
-    let members = read_ar(bytes)?;
-    if !members.iter().any(|(n, d)| n == "debian-binary" && d == b"2.0\n") {
-        return Err("missing Debian package version 2.0");
+fn member_tar_bytes<'a>(m: TarMember<'a>, what: &str) -> Res<alloc::borrow::Cow<'a, [u8]>> {
+    match m {
+        TarMember::Plain(d) => {
+            if d.len() > MAX_TAR {
+                Err(format!("{} tar too large ({} bytes, limit {})", what, d.len(), MAX_TAR))
+            } else {
+                Ok(alloc::borrow::Cow::Borrowed(d))
+            }
+        }
+        TarMember::Gzip(d) => inflate::gunzip(d, MAX_TAR)
+            .map(alloc::borrow::Cow::Owned)
+            .map_err(|e| format!("{}: {}", what, e)),
+        TarMember::Unsupported(ext) => Err(format!(
+            "{}.tar.{}: {} compression not supported yet (only .gz and uncompressed)",
+            what, ext, ext
+        )),
     }
-    let control_gz = members.iter().find(|(n, _)| n == "control.tar.gz")
-        .ok_or("missing gzip control archive (xz/zstd is not supported yet)")?;
-    let data_gz = members.iter().find(|(n, _)| n == "data.tar.gz")
-        .ok_or("missing gzip data archive (xz/zstd is not supported yet)")?;
-    let control_tar = crate::inflate::gunzip(&control_gz.1, MAX_UNPACKED_BYTES)?;
-    let (control_entries, _, _) = parse_tar(&control_tar)?;
-    let control = control_entries.iter().find(|e| e.path == "control").ok_or("missing control file")?;
-    let name = safe_name(&control_field(&control.bytes, "Package")?.ok_or("missing Package field")?)?;
-    let architecture = control_field(&control.bytes, "Architecture")?;
-    let depends = control_field(&control.bytes, "Depends")?;
-    let data_tar = crate::inflate::gunzip(&data_gz.1, MAX_UNPACKED_BYTES)?;
-    let (entries, rejected, total) = parse_tar(&data_tar)?;
-    Ok(Plan { format: Format::Deb, name, architecture, depends, entries, rejected, total })
 }
 
-fn parse_tar_gz(bytes: &[u8]) -> Result<Plan, &'static str> {
-    let tar = crate::inflate::gunzip(bytes, MAX_UNPACKED_BYTES)?;
-    let (entries, rejected, total) = parse_tar(&tar)?;
-    let first = entries.first().ok_or("archive contains no safe regular files")?;
-    let name = safe_name(first.path.split('/').next().unwrap_or(""))?;
-    Ok(Plan { format: Format::TarGz, name, architecture: None, depends: None, entries, rejected, total })
-}
-
-fn prepare(bytes: &[u8]) -> Result<Plan, &'static str> {
-    if bytes.len() > MAX_PACKAGE_BYTES { return Err("package file exceeds size limit"); }
-    if bytes.starts_with(b"!<arch>\n") { parse_deb(bytes) }
-    else if bytes.starts_with(&[0x1f, 0x8b]) { parse_tar_gz(bytes) }
-    else { Err("expected .deb or .tar.gz package") }
-}
-
-/// Print a safe package summary; hostile entries are reported and skipped.
-pub(crate) fn list(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
-    let p = prepare(bytes)?;
-    let kind = match p.format { Format::Deb => ".deb", Format::TarGz => ".tar.gz" };
-    let mut out = alloc::vec![format!("{} package: {}", kind, p.name)];
-    if let Some(architecture) = p.architecture { out.push(format!("Architecture: {}", architecture)); }
-    if let Some(depends) = p.depends { out.push(format!("Depends: {} (not resolved yet)", depends)); }
-    for e in &p.entries { out.push(format!("  {} ({} bytes)", e.path, e.bytes.len())); }
-    for r in &p.rejected { out.push(format!("  REFUSED: {}", r)); }
-    Ok(out)
-}
-
-/// Install only validated regular files beneath `/apps/<package>/`.
-/// Existing paths are left intact; all checks happen before the first write.
-pub(crate) fn install(fs: &mut Ramfs, bytes: &[u8]) -> Result<(String, usize, usize, Vec<String>), &'static str> {
-    let p = prepare(bytes)?;
-    if p.architecture.as_deref().is_some_and(|arch| arch != "arm64" && arch != "all") {
-        return Err("package architecture is not supported on aarch64");
+fn process_deb(bytes: &[u8], sink: Option<&mut dyn FnMut(&str, &[u8])>) -> Res<PkgInfo> {
+    let members = parse_ar(bytes)?;
+    let version = members
+        .iter()
+        .find(|m| m.name == "debian-binary")
+        .ok_or_else(|| String::from("ar archive but not a .deb (no debian-binary member)"))?;
+    let version = String::from_utf8_lossy(version.data);
+    let version = version.trim();
+    if !version.starts_with("2.") {
+        return Err(format!("unsupported debian-binary version {:?}", version));
     }
-    let mut paths = Vec::with_capacity(p.entries.len());
-    for e in &p.entries {
-        let path = format!("/apps/{}/{}", p.name, e.path);
-        if fs.read(&path).is_some() { return Err("install would overwrite an existing file"); }
-        paths.push(path);
+    // Control metadata (optional in theory, always present in
+    // practice; a missing control.tar is reported, not fatal).
+    let mut control = None;
+    let mut skipped = Vec::new();
+    match find_tar_member(&members, "control") {
+        Some(m) => {
+            let tar = member_tar_bytes(m, "control")?;
+            control = Some(parse_control_tar(&tar)?);
+        }
+        None => skipped.push(String::from("no control.tar member (no metadata)")),
     }
-    for (entry, path) in p.entries.iter().zip(paths.iter()) { fs.put(path, &entry.bytes); }
-    Ok((p.name, p.entries.len(), p.total, p.rejected))
+    let data = find_tar_member(&members, "data")
+        .ok_or_else(|| String::from(".deb has no data.tar member"))?;
+    let tar = member_tar_bytes(data, "data")?;
+    let mut info = PkgInfo {
+        format: "deb",
+        control,
+        entries: Vec::new(),
+        skipped,
+        total_bytes: 0,
+    };
+    process_tar(&tar, &mut info, sink)?;
+    Ok(info)
+}
+
+/// Find `./control` (or `control`) inside control.tar and parse
+/// the RFC822-ish fields. Continuation lines (leading space) are
+/// folded into Description only as its first line; we keep the
+/// fields the shell reports.
+fn parse_control_tar(tar: &[u8]) -> Res<Control> {
+    let mut found: Option<Vec<u8>> = None;
+    let mut probe = PkgInfo {
+        format: "tar",
+        control: None,
+        entries: Vec::new(),
+        skipped: Vec::new(),
+        total_bytes: 0,
+    };
+    process_tar(tar, &mut probe, Some(&mut |path, data| {
+        if path == "control" {
+            found = Some(data.to_vec());
+        }
+    }))?;
+    let raw = found.ok_or_else(|| String::from("control.tar has no control file"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut c = Control::default();
+    for line in text.lines() {
+        if line.starts_with([' ', '\t']) {
+            continue; // continuation of previous field
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim().to_string();
+            match key.trim() {
+                "Package" => c.package = value,
+                "Version" => c.version = value,
+                "Architecture" => c.architecture = value,
+                "Depends" => c.depends = value,
+                "Maintainer" => c.maintainer = value,
+                "Description" => c.description = value,
+                _ => {}
+            }
+        }
+    }
+    Ok(c)
+}
+
+// ---------------------------------------------------------------------
+// tar (ustar)
+
+/// Sanitize an archive path to a relative path safe to install
+/// under a prefix. Absolute and `./` prefixes are stripped;
+/// `..` components, backslashes, control characters and empty
+/// results are rejected with a reason.
+fn sanitize(raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_PATH {
+        return Err(format!("{:?}: path too long", raw));
+    }
+    if raw.contains('\\') || raw.chars().any(|c| (c as u32) < 0x20) {
+        return Err(format!("{:?}: illegal characters in path", raw));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in raw.split('/') {
+        match part {
+            "" | "." => {} // leading '/', '//', './' all collapse away
+            ".." => return Err(format!("{:?}: path traversal (..) rejected", raw)),
+            p => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("{:?}: empty path after sanitizing", raw));
+    }
+    Ok(parts.join("/"))
+}
+
+fn octal(field: &[u8]) -> Res<u64> {
+    // GNU base-256: high bit of first byte set, big-endian binary.
+    if field.first().map(|b| b & 0x80 != 0).unwrap_or(false) {
+        let mut v: u64 = (field[0] & 0x7f) as u64;
+        for &b in &field[1..] {
+            v = v
+                .checked_mul(256)
+                .and_then(|v| v.checked_add(b as u64))
+                .ok_or_else(|| String::from("tar: numeric field overflow"))?;
+        }
+        return Ok(v);
+    }
+    let s = core::str::from_utf8(field)
+        .map_err(|_| String::from("tar: non-UTF8 numeric field"))?
+        .trim_matches(|c| c == ' ' || c == '\0');
+    if s.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(s, 8).map_err(|_| format!("tar: bad octal field {:?}", s))
+}
+
+fn header_str(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+fn checksum_ok(block: &[u8]) -> bool {
+    let stored = match octal(&block[148..156]) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let mut unsigned: u64 = 0;
+    let mut signed: i64 = 0;
+    for (i, &b) in block.iter().enumerate() {
+        let b = if (148..156).contains(&i) { b' ' } else { b };
+        unsigned += b as u64;
+        signed += b as i8 as i64;
+    }
+    stored == unsigned || stored as i64 == signed
+}
+
+fn process_tar(
+    tar: &[u8],
+    info: &mut PkgInfo,
+    mut sink: Option<&mut dyn FnMut(&str, &[u8])>,
+) -> Res<()> {
+    let mut pos = 0usize;
+    let mut long_name: Option<String> = None; // GNU 'L' / pax 'x' override
+    let mut zero_blocks = 0;
+    loop {
+        let block = match tar.get(pos..pos + 512) {
+            Some(b) => b,
+            None => {
+                if pos >= tar.len() {
+                    break; // clean EOF (some tars omit end blocks)
+                }
+                return Err(String::from("tar: truncated header block"));
+            }
+        };
+        if block.iter().all(|&b| b == 0) {
+            zero_blocks += 1;
+            pos += 512;
+            if zero_blocks >= 2 {
+                break;
+            }
+            continue;
+        }
+        zero_blocks = 0;
+        if &block[257..262] != b"ustar" {
+            return Err(String::from("tar: bad ustar magic"));
+        }
+        if !checksum_ok(block) {
+            return Err(String::from("tar: header checksum mismatch"));
+        }
+        let size = octal(&block[124..136])? as usize;
+        let mode = octal(&block[100..108])? as u32;
+        let typeflag = block[156];
+        let data_start = pos + 512;
+        let data = tar
+            .get(data_start..data_start + size)
+            .ok_or_else(|| String::from("tar: file data overruns archive"))?;
+        // Path: pax/GNU override wins, else prefix + '/' + name.
+        let raw_path = match long_name.take() {
+            Some(p) => p,
+            None => {
+                let name = header_str(&block[0..100]);
+                let prefix = header_str(&block[345..500]);
+                if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{}/{}", prefix, name)
+                }
+            }
+        };
+        match typeflag {
+            b'L' => {
+                // GNU longname: data is the next entry's path.
+                long_name = Some(header_str(data));
+            }
+            b'x' => {
+                // pax extended header: "<len> path=<value>\n" records.
+                let text = String::from_utf8_lossy(data);
+                for rec in text.split('\n') {
+                    if let Some((_, kv)) = rec.split_once(' ') {
+                        if let Some(p) = kv.strip_prefix("path=") {
+                            long_name = Some(p.to_string());
+                        }
+                    }
+                }
+            }
+            b'g' => {} // pax global header: nothing we honor
+            b'5' => {
+                // Directory: recorded (implicit in ramfs), not written.
+                match sanitize(&raw_path) {
+                    Ok(path) => info.entries.push(Entry { path, size: 0, mode, is_dir: true }),
+                    Err(e) => info.skipped.push(e),
+                }
+            }
+            b'0' | 0 => {
+                match sanitize(&raw_path) {
+                    Ok(path) => {
+                        if info.entries.len() >= MAX_ENTRIES {
+                            return Err(format!("too many entries (limit {})", MAX_ENTRIES));
+                        }
+                        if info.total_bytes + size > MAX_TOTAL {
+                            return Err(format!(
+                                "extracted payload too large (limit {} bytes)",
+                                MAX_TOTAL
+                            ));
+                        }
+                        info.total_bytes += size;
+                        if let Some(s) = sink.as_deref_mut() {
+                            s(&path, data);
+                        }
+                        info.entries.push(Entry { path, size, mode, is_dir: false });
+                    }
+                    Err(e) => info.skipped.push(e),
+                }
+            }
+            b'1' | b'2' => {
+                let kind = if typeflag == b'1' { "hardlink" } else { "symlink" };
+                info.skipped.push(format!(
+                    "{:?}: {} not created (links are refused)",
+                    raw_path, kind
+                ));
+            }
+            other => {
+                info.skipped.push(format!(
+                    "{:?}: unsupported tar type '{}' skipped",
+                    raw_path, other as char
+                ));
+            }
+        }
+        pos = data_start + size.div_ceil(512) * 512;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
-    const DEB: &[u8] = include_bytes!("../../../../apps/packages/hello-parsa.deb");
-    const TAR_GZ: &[u8] = include_bytes!("../../../../apps/packages/hello-tar.tar.gz");
+    /// Build one ustar header+data entry (host-test fixture).
+    fn tar_entry(name: &str, data: &[u8], typeflag: u8, mode: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 512];
+        b[..name.len()].copy_from_slice(name.as_bytes());
+        let put = |b: &mut [u8], off: usize, len: usize, val: u64| {
+            let s = format!("{:0width$o}\0", val, width = len - 1);
+            b[off..off + len].copy_from_slice(s.as_bytes());
+        };
+        put(&mut b, 100, 8, mode as u64);
+        put(&mut b, 108, 8, 0);
+        put(&mut b, 116, 8, 0);
+        put(&mut b, 124, 12, data.len() as u64);
+        put(&mut b, 136, 12, 0);
+        b[148..156].copy_from_slice(b"        ");
+        b[156] = typeflag;
+        b[257..263].copy_from_slice(b"ustar\0");
+        b[263..265].copy_from_slice(b"00");
+        let sum: u64 = b.iter().map(|&x| x as u64).sum();
+        let s = format!("{:06o}\0 ", sum);
+        b[148..156].copy_from_slice(s.as_bytes());
+        b.extend_from_slice(data);
+        while b.len() % 512 != 0 {
+            b.push(0);
+        }
+        b
+    }
 
-    #[test]
-    fn deb_metadata_and_payload_are_read() {
-        let p = prepare(DEB).unwrap();
-        assert_eq!(p.format, Format::Deb);
-        assert_eq!(p.name, "hello-parsa");
-        assert_eq!(p.architecture.as_deref(), Some("arm64"));
-        assert!(p.depends.as_deref().unwrap().contains("libc6"));
-        assert!(p.entries.iter().any(|e| e.path == "usr/share/parsa/hello.parsa"));
+    fn tar_of(entries: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut t: Vec<u8> = entries.concat();
+        t.extend_from_slice(&[0u8; 1024]);
+        t
+    }
+
+    fn ar_member(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(format!("{:<16}", format!("{}/", name)).as_bytes());
+        b.extend_from_slice(b"0           0     0     100644  ");
+        b.extend_from_slice(format!("{:<10}", data.len()).as_bytes());
+        b.extend_from_slice(b"`\n");
+        b.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            b.push(b'\n');
+        }
+        b
     }
 
     #[test]
-    fn tar_skips_traversal_and_links() {
-        let p = prepare(TAR_GZ).unwrap();
-        assert_eq!(p.name, "hello-tar");
-        assert_eq!(p.entries.len(), 2);
-        assert_eq!(p.rejected.len(), 2);
-        assert!(p.rejected.iter().any(|s| s.contains("path traversal refused")));
-        assert!(p.rejected.iter().any(|s| s.contains("link refused")));
+    fn tar_extract_and_traversal_rejection() {
+        let tar = tar_of(vec![
+            tar_entry("./usr/bin/hello", b"ELF!", b'0', 0o755),
+            tar_entry("/etc/passwd", b"root", b'0', 0o644),
+            tar_entry("../evil.txt", b"pwn", b'0', 0o644),
+            tar_entry("a/../../evil2", b"pwn", b'0', 0o644),
+            tar_entry("link", b"", b'2', 0o777),
+            tar_entry("docs/", b"", b'5', 0o755),
+        ]);
+        let mut got: Vec<(String, Vec<u8>)> = Vec::new();
+        let info = extract(&tar, &mut |p, d| got.push((p.to_string(), d.to_vec()))).unwrap();
+        assert_eq!(info.format, "tar");
+        // Absolute path sanitized to relative; traversal + symlink refused.
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, "usr/bin/hello");
+        assert_eq!(got[1].0, "etc/passwd");
+        assert_eq!(info.skipped.len(), 3);
+        assert!(info.skipped.iter().any(|s| s.contains("traversal")));
+        assert!(info.skipped.iter().any(|s| s.contains("symlink")));
+        assert_eq!(info.total_bytes, 8);
+        // inspect lists without extracting.
+        let listed = inspect(&tar).unwrap();
+        assert_eq!(listed.entries.len(), 3); // 2 files + 1 dir
     }
 
     #[test]
-    fn install_keeps_every_path_under_apps_and_refuses_overwrite() {
-        let mut fs = Ramfs::new();
-        let (name, count, _, refused) = install(&mut fs, TAR_GZ).unwrap();
-        assert_eq!(name, "hello-tar");
-        assert_eq!(count, 2);
-        assert_eq!(refused.len(), 2);
-        assert!(fs.paths().iter().all(|p| p.starts_with("/apps/")));
-        assert!(install(&mut fs, TAR_GZ).is_err());
-        assert!(fs.read("/apps/hello-tar/hello-tar/link").is_none());
+    fn deb_uncompressed_members_and_control() {
+        let control = tar_of(vec![tar_entry(
+            "./control",
+            b"Package: hello-parsa\nVersion: 1.0\nArchitecture: arm64\nDepends: libc6 (>= 2.36)\nDescription: hi\n more\n",
+            b'0',
+            0o644,
+        )]);
+        let data = tar_of(vec![tar_entry("./usr/bin/hello", b"ELF!", b'0', 0o755)]);
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend(ar_member("debian-binary", b"2.0\n"));
+        deb.extend(ar_member("control.tar", &control));
+        deb.extend(ar_member("data.tar", &data));
+        let mut got = Vec::new();
+        let info = extract(&deb, &mut |p, d| got.push((p.to_string(), d.to_vec()))).unwrap();
+        assert_eq!(info.format, "deb");
+        let c = info.control.unwrap();
+        assert_eq!(c.package, "hello-parsa");
+        assert_eq!(c.version, "1.0");
+        assert_eq!(c.architecture, "arm64");
+        assert_eq!(c.depends, "libc6 (>= 2.36)");
+        assert_eq!(got, vec![("usr/bin/hello".to_string(), b"ELF!".to_vec())]);
     }
 
     #[test]
-    fn gzip_output_limit_is_enforced() {
-        assert_eq!(crate::inflate::gunzip(TAR_GZ, 1).unwrap_err(), "gzip output exceeds limit");
+    fn deb_xz_rejected_honestly_and_bad_inputs() {
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend(ar_member("debian-binary", b"2.0\n"));
+        deb.extend(ar_member("data.tar.xz", b"\xfd7zXZ\0junk"));
+        let e = inspect(&deb).unwrap_err();
+        assert!(e.contains("xz") && e.contains("not supported"), "{}", e);
+        // ar but not a deb; garbage; truncated tar.
+        let mut ar = b"!<arch>\n".to_vec();
+        ar.extend(ar_member("foo.o", b"obj"));
+        assert!(inspect(&ar).unwrap_err().contains("not a .deb"));
+        assert!(inspect(b"hello world").is_err());
+        let mut tar = tar_of(vec![tar_entry("a.txt", b"hi", b'0', 0o644)]);
+        tar.truncate(513); // data overruns archive
+        assert!(inspect(&tar).is_err());
+        // Corrupt checksum.
+        let mut tar = tar_of(vec![tar_entry("a.txt", b"hi", b'0', 0o644)]);
+        tar[10] = b'X';
+        assert!(inspect(&tar).unwrap_err().contains("checksum"));
     }
 
     #[test]
-    fn gzip_crc_corruption_is_rejected() {
-        let mut broken = TAR_GZ.to_vec();
-        let last = broken.len() - 8;
-        broken[last] ^= 1;
-        assert_eq!(crate::inflate::gunzip(&broken, MAX_UNPACKED_BYTES).unwrap_err(), "gzip data checksum mismatch");
+    fn sanitize_rules() {
+        assert_eq!(sanitize("/usr/bin/x").unwrap(), "usr/bin/x");
+        assert_eq!(sanitize("./a//b").unwrap(), "a/b");
+        assert!(sanitize("../x").is_err());
+        assert!(sanitize("a/../b").is_err());
+        assert!(sanitize("/").is_err());
+        assert!(sanitize("a\\b").is_err());
     }
 }

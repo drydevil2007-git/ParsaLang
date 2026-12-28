@@ -88,10 +88,10 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  terminal         reopen terminal window",
                 "  sync             save ramfs to ParsaFS disk",
                 "  parsa [file]     run ParsaLang demo or .pbc file",
-                "  run <file>       run a .pbc program from ramfs",
+                "  run <file> [..]  run .pbc or Linux ELF from ramfs",
                 "  file <name>      detect format + compat profile",
-                "  pkg list <file>  inspect .deb or .tar.gz",
-                "  install <file>   install a safe package under /apps",
+                "  pkg list <file>  inspect .deb/.tar.gz/.tar package",
+                "  install <file>   install package under /apps/<name>/",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -202,7 +202,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
         }
         "run" => {
             if rest.is_empty() {
-                shell_out("usage: run <file.pbc>");
+                shell_out("usage: run <file> [args...]");
             } else {
                 run_file(fs, rest);
             }
@@ -221,30 +221,58 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 shell_out(&format!("file: no such file: {}", rest));
             }
         }
-        "pkg" => match rest.split_once(char::is_whitespace) {
-            Some(("list", path)) if !path.trim().is_empty() => {
-                let path = path.trim();
-                if let Some(bytes) = fs.read(path).map(|b| b.to_vec()) {
-                    match pkg::list(&bytes) {
-                        Ok(lines) => for line in lines { shell_out(&line); },
-                        Err(e) => shell_out(&format!("pkg: {}", e)),
-                    }
-                } else {
-                    shell_out(&format!("pkg: no such file: {}", path));
+        "pkg" => {
+            let path = rest.strip_prefix("list ").map(|s| s.trim()).unwrap_or("");
+            if path.is_empty() {
+                shell_out("usage: pkg list <file.deb|file.tar.gz|file.tar>");
+            } else if let Some(bytes) = fs.read(path) {
+                let bytes = bytes.to_vec();
+                match crate::pkg::inspect(&bytes) {
+                    Ok(info) => print_pkg_info(&info, None),
+                    Err(e) => shell_out(&format!("pkg: {}: {}", path, e)),
                 }
+            } else {
+                shell_out(&format!("pkg: no such file: {}", path));
             }
-            _ => shell_out("usage: pkg list <file>"),
-        },
+        }
         "install" => {
             if rest.is_empty() {
-                shell_out("usage: install <file.deb|file.tar.gz>");
-            } else if let Some(bytes) = fs.read(rest).map(|b| b.to_vec()) {
-                match pkg::install(fs, &bytes) {
-                    Ok((name, count, total, refused)) => {
-                        shell_out(&format!("installed {} files ({} bytes) under /apps/{}", count, total, name));
-                        for entry in refused { shell_out(&format!("install refused: {}", entry)); }
+                shell_out("usage: install <file.deb|file.tar.gz|file.tar>");
+            } else if let Some(bytes) = fs.read(rest) {
+                let bytes = bytes.to_vec();
+                // Inspect first to learn the install name (deb
+                // Package field, else filename stem), then extract.
+                match crate::pkg::inspect(&bytes) {
+                    Ok(info) => {
+                        let name = info
+                            .control
+                            .as_ref()
+                            .map(|c| c.package.clone())
+                            .filter(|p| !p.is_empty())
+                            .unwrap_or_else(|| pkg_stem(rest));
+                        let prefix = format!("/apps/{}", name);
+                        let mut installed: Vec<String> = Vec::new();
+                        let result = crate::pkg::extract(&bytes, &mut |rel, data| {
+                            let dest = format!("{}/{}", prefix, rel);
+                            fs.put(&dest, data);
+                            installed.push(dest);
+                        });
+                        match result {
+                            Ok(info) => {
+                                print_pkg_info(&info, Some(&prefix));
+                                for p in &installed {
+                                    shell_out(&format!("  installed {}", p));
+                                }
+                                shell_out(&format!(
+                                    "install ok: {} files under {}",
+                                    installed.len(),
+                                    prefix
+                                ));
+                            }
+                            Err(e) => shell_out(&format!("install: {}: {}", rest, e)),
+                        }
                     }
-                    Err(e) => shell_out(&format!("install: {}", e)),
+                    Err(e) => shell_out(&format!("install: {}: {}", rest, e)),
                 }
             } else {
                 shell_out(&format!("install: no such file: {}", rest));
@@ -264,6 +292,52 @@ pub(crate) fn shell_exec(cmdline: &str) {
         },
         other => shell_out(&format!("unknown command: {} (try help)", other)),
     }
+}
+
+/// Print package metadata + entries + refused entries (m19).
+fn print_pkg_info(info: &crate::pkg::PkgInfo, prefix: Option<&str>) {
+    shell_out(&format!(
+        "package format: {} ({} entries, {} bytes)",
+        info.format,
+        info.entries.len(),
+        info.total_bytes
+    ));
+    if let Some(c) = &info.control {
+        shell_out(&format!(
+            "  Package: {} {} ({})",
+            c.package, c.version, c.architecture
+        ));
+        if !c.depends.is_empty() {
+            shell_out(&format!("  Depends: {}", c.depends));
+        }
+    }
+    for e in &info.entries {
+        if e.is_dir {
+            shell_out(&format!("  dir  {}", e.path));
+        } else {
+            shell_out(&format!("  file {} ({} bytes, mode {:o})", e.path, e.size, e.mode));
+        }
+    }
+    for s in &info.skipped {
+        shell_out(&format!("  refused: {}", s));
+    }
+    if let Some(p) = prefix {
+        shell_out(&format!("  install prefix: {}", p));
+    }
+}
+
+/// Filename stem for the install dir: /hello-tar.tar.gz -> hello-tar.
+fn pkg_stem(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let stem = base
+        .strip_suffix(".tar.gz")
+        .or_else(|| base.strip_suffix(".tgz"))
+        .or_else(|| base.strip_suffix(".deb"))
+        .or_else(|| base.strip_suffix(".tar"))
+        .unwrap_or(base);
+    stem.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .collect()
 }
 
 /// Run ParsaLang bytecode on the in-kernel VM (milestone 15 for
@@ -290,25 +364,31 @@ fn run_pbc(name: &str, bytes: &[u8]) {
     }
 }
 
-/// `run <file>` / `parsa <file>`: load a program from ramfs and
-/// execute it. PBC1 bytecode (by magic, whatever the name) runs on
-/// the VM. ParsaLang source cannot be compiled in-kernel yet: the
-/// host `parsac` compiler in lang/ is a ~140 KB std-based crate
-/// (lexer/parser/codegen), not a clean no_std port, so say so
-/// honestly instead of pretending. Other formats get a pointer to
-/// `file` for the compat profile that would handle them.
-fn run_file(fs: &crate::ramfs::Ramfs, path: &str) {
+/// `run <file> [args...]` / `parsa <file>`: load a program from
+/// ramfs and execute it. PBC1 bytecode (by magic, whatever the
+/// name) runs on the VM; a Linux ELF (m18) runs as an EL0 process
+/// under the Linux compatibility profile with the extra words as
+/// argv[1..]. ParsaLang source cannot be compiled in-kernel yet:
+/// the host `parsac` compiler in lang/ is a ~140 KB std-based
+/// crate (lexer/parser/codegen), not a clean no_std port, so say
+/// so honestly instead of pretending. Other formats get a pointer
+/// to `file` for the compat profile that would handle them.
+fn run_file(fs: &crate::ramfs::Ramfs, rest: &str) {
+    let mut words = rest.split_whitespace();
+    let path = words.next().unwrap_or("");
+    let args: Vec<String> = words.map(|w| w.to_string()).collect();
     let shown = crate::ramfs::normalize(path);
     let Some(bytes) = fs.read(path) else {
         shell_out(&format!("run: no such file: {}", path));
         return;
     };
-    // Copy out of ramfs: VM output goes through shell_out/gui while
-    // we hold no fs borrow, and the copy is tiny (bytecode apps).
+    // Copy out of ramfs: execution output goes through
+    // shell_out/gui while we hold no fs borrow.
     let bytes = bytes.to_vec();
     let d = filetype::detect(&shown, &bytes);
     match d.kind {
         filetype::Kind::Pbc => run_pbc(&shown, &bytes),
+        filetype::Kind::Elf => run_elf(&shown, &bytes, &args),
         filetype::Kind::ParsaSource => {
             shell_out(&format!("run: {} is ParsaLang source", shown));
             shell_out("  in-kernel compile not available yet");
@@ -323,6 +403,60 @@ fn run_file(fs: &crate::ramfs::Ramfs, path: &str) {
             shell_out(&format!("  {} -> profile: {}", d.format, d.profile));
         }
     }
+}
+
+/// Run a Linux ELF under the compatibility profile (m18): spawn it
+/// as an EL0 process, then wait — the shell batch normally runs
+/// with IRQs masked, so the wait loop deliberately unmasks and
+/// yields, letting the timer schedule the ELF (and the desktop)
+/// while we drain its output lines into the terminal scrollback.
+/// Raw output also went to serial at write() time. 15 s timeout:
+/// a hung program is killed, never wedges the shell.
+fn run_elf(path: &str, bytes: &[u8], args: &[String]) {
+    match crate::elf::spawn(bytes, path, args) {
+        Ok((pid, info)) => {
+            shell_out(&format!("Linux profile: {} ({} bytes, pid {})", path, bytes.len(), pid));
+            shell_out(&format!("  {}", info));
+        }
+        Err(e) => {
+            shell_out(&format!("run: {}: {}", path, e));
+            kprintln!("[linux] {} failed to load: {}", path, e);
+            return;
+        }
+    }
+    let deadline = SCHED_TICKS.load(Ordering::Relaxed) + 15 * TIMER_HZ;
+    let (code, killed) = loop {
+        // IRQs masked here (shell batch protocol): safe to drain
+        // output into scrollback and check the done flag.
+        for line in crate::elf::take_output_lines(false) {
+            shell_out(&format!("  {}", line));
+        }
+        if let Some(done) = crate::elf::is_done() {
+            break done;
+        }
+        if SCHED_TICKS.load(Ordering::Relaxed) >= deadline {
+            shell_out("run: timeout after 15s, killing Linux process");
+            crate::elf::kill();
+            break crate::elf::is_done().unwrap_or((137, true));
+        }
+        // Unmask + yield so the ELF process (and everything else)
+        // gets scheduled; wfi parks us until the next tick/key.
+        unsafe { arch_asm::irq_unmask() };
+        sched_yield();
+        arch_asm::wfi();
+        unsafe { arch_asm::irq_mask_save() };
+    };
+    for line in crate::elf::take_output_lines(true) {
+        shell_out(&format!("  {}", line));
+    }
+    if killed {
+        shell_out(&format!("[killed: exit code {}]", code));
+        kprintln!("[linux] {} killed (exit code {})", path, code);
+    } else {
+        shell_out(&format!("[exit code {}]", code));
+        kprintln!("[linux] {} exited with code {}", path, code);
+    }
+    crate::elf::reap();
 }
 
 /// Shell task entry: consume key events, edit the line, run

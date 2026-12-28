@@ -15,12 +15,15 @@ use crate::*;
 ///   bug; print and halt, as before m10.
 #[no_mangle]
 pub extern "C" fn sync_handler(frame_sp: u64) -> u64 {
-    let (esr, far, elr): (u64, u64, u64);
-    unsafe {
-        asm!("mrs {}, ESR_EL1", out(reg) esr);
-        asm!("mrs {}, FAR_EL1", out(reg) far);
-        asm!("mrs {}, ELR_EL1", out(reg) elr);
-    }
+    // Syndrome registers, read via the arch_asm `mrs` wrappers
+    // before anything can take a nested synchronous exception.
+    let (esr, far, elr) = unsafe {
+        (
+            arch_asm::read_esr_el1(),
+            arch_asm::read_far_el1(),
+            arch_asm::read_elr_el1(),
+        )
+    };
     let ec = esr >> 26;
     if ec == 0x15 {
         // SVC instruction, AArch64 (from EL0; kernel never svcs).
@@ -56,7 +59,7 @@ pub extern "C" fn sync_handler(frame_sp: u64) -> u64 {
     let _ = writeln!(uart, "  ELR_EL1 = {:#018x}", elr);
     let _ = writeln!(uart, "  halting");
     loop {
-        unsafe { asm!("wfe") };
+        arch_asm::wfe();
     }
 }
 
@@ -65,7 +68,7 @@ pub extern "C" fn unexpected_handler() -> ! {
     let mut uart = Uart;
     let _ = writeln!(uart, "unexpected exception (FIQ/SError), halting");
     loop {
-        unsafe { asm!("wfe") };
+        arch_asm::wfe();
     }
 }
 

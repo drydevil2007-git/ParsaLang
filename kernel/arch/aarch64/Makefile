@@ -78,6 +78,13 @@ test-blk: build
 test-parsa: build
 	python3 parsa_test.py
 
+# Drive milestone-16 part 2 via the shell: `run /hello.pbc` executes
+# bytecode from ramfs, `file` detects ELF/PE/deb/tar.gz/tar/PBC1/
+# .parsa/text/unknown + compat profile; assert serial evidence and
+# save your_files/parsaos-m16.png
+test-file: build
+	python3 file_test.py
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

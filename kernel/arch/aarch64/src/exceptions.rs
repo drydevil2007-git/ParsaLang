@@ -20,6 +20,32 @@ use crate::*;
 // which is how the scheduler switches tasks: return another task's
 // saved frame and RESTORE_REGS + eret lands in that task. The sync
 // handler never returns (halts), but the stub is written so it could.
+//
+// Why assembly, and the exact contract (this is the context switch;
+// there is no other one — see sched.rs):
+// - Only asm can do this job: build the frame on the interrupted
+//   stack before any Rust runs, swap sp to another task's frame,
+//   and `eret` back to EL1h/EL0t with ELR/SPSR restored. Rust has
+//   no access to sp/ELR/SPSR/eret.
+// - Entry: hardware has already masked DAIF and put the return
+//   PC/flags in ELR_EL1/SPSR_EL1; sp is SP_EL1 (the interrupted
+//   kernel task's stack, or the user task's kernel stack from EL0).
+//   SAVE_REGS pushes the 800-byte frame (sp -= 800, 16-byte aligned
+//   as AAPCS requires for the `bl` into Rust). Its only scratch
+//   registers are x9/x10, used for ELR/SPSR/FPCR/FPSR *after* the
+//   original x9/x10 are already stored in the frame — so no
+//   interrupted register is lost. RESTORE_REGS mirrors this: x9/x10
+//   scratch first, real x9/x10 reloaded from the frame last.
+// - Stub <-> Rust ABI (AAPCS64): x0 = frame pointer in, x0 = frame
+//   pointer to resume out (sync_handler/irq_handler in handlers.rs;
+//   syscalls read/write argument registers x0-x8 inside the frame).
+//   The `bl` clobbers caller-saved registers as usual, which is
+//   safe because the full interrupted state is in the frame, not in
+//   registers. The stub then does `mov sp, x0`, RESTORE_REGS, eret.
+// - Frame layout is a cross-file contract: 800 bytes must equal
+//   EXCEPTION_FRAME_SIZE in sched.rs, and offsets x30=240, ELR=248,
+//   SPSR=256 must match the fabricated frames in sched_spawn_inner.
+//   Change one side and task spawn/switch breaks silently.
 global_asm!(
     r#"
     .section .text.vectors, "ax"

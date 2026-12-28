@@ -48,3 +48,10 @@ and the two fonts installed).
 
 Everything else in this repository is original ParsaOS work, also under
 GPL-3.0-or-later.
+
+## Package compression dependencies
+
+The AArch64 package reader uses the `lzma-rust2` crate (Apache-2.0) for
+XZ decoding and `zstd-codec` (Apache-2.0) for Zstandard decoding.
+They are Cargo dependencies, not copied source; their license texts are
+distributed with their respective crate sources.

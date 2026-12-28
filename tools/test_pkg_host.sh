@@ -24,6 +24,16 @@ mod ramfs {
 #[path = "$PWD/kernel/arch/aarch64/src/pkg.rs"]
 mod pkg;
 EOF
+cat > "$TMP/Cargo.toml" <<EOF
+[package]
+name = "parsaos-pkg-host-test"
+version = "0.0.0"
+edition = "2021"
+[lib]
+path = "host_test.rs"
+[dependencies]
+lzma-rust2 = { version = "0.27", default-features = false, features = ["xz"] }
+zstd-codec = { version = "0.11", default-features = false }
+EOF
 export PATH="$HOME/.cargo/bin:$PATH"
-rustc --edition 2021 --test -O -o "$TMP/host_test" "$TMP/host_test.rs"
-"$TMP/host_test"
+cargo test --manifest-path "$TMP/Cargo.toml" --release

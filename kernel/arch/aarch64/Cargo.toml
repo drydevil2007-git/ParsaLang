@@ -7,6 +7,12 @@ edition = "2021"
 # Trigger a synchronous exception (BRK) at boot to verify the sync handler.
 sync-test = []
 
+[dependencies]
+# Pure Rust decoders with no_std + alloc support. Keep std and optional
+# encoder/optimization code out of the kernel image.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["xz"] }
+zstd-codec = { version = "0.11", default-features = false }
+
 [[bin]]
 name = "parsaos-aarch64"
 path = "src/main.rs"

@@ -22,8 +22,13 @@ Python stdlib only.
 """
 import gzip
 import io
+import lzma
 import os
 import tarfile
+try:
+    from compression import zstd as zstd_codec
+except ImportError:
+    zstd_codec = None
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT = os.path.join(ROOT, "apps", "packages")
@@ -59,7 +64,51 @@ def ar_member(name, data):
     return hdr + data + (b"\n" if len(data) % 2 else b"")
 
 
-def build_deb():
+def compress_tar(entries, compression):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name, data, mode, typ, linkname in entries:
+            info = tarfile.TarInfo(name)
+            info.mtime = 0
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            info.mode = mode
+            info.type = typ
+            info.linkname = linkname or ""
+            info.size = len(data) if data else 0
+            tf.addfile(info, io.BytesIO(data) if data else None)
+    payload = raw.getvalue()
+    if compression == "gz":
+        out = io.BytesIO()
+        with gzip.GzipFile(filename="", mode="wb", fileobj=out,
+                           mtime=0, compresslevel=9) as gz:
+            gz.write(payload)
+        return out.getvalue()
+    if compression == "xz":
+        return lzma.compress(payload, format=lzma.FORMAT_XZ, preset=6)
+    if compression == "zst":
+        if zstd_codec is not None:
+            return zstd_codec.compress(payload, level=10)
+        # A standards-compliant single-segment Zstandard frame with a raw
+        # block keeps the sample builder usable on Python before 3.14 too.
+        # The kernel decoder also accepts ordinary compressed zstd blocks.
+        size = len(payload)
+        if size <= 255:
+            desc, fcs = 0x20, bytes([size])
+        elif size <= 65791:
+            desc, fcs = 0x60, (size - 256).to_bytes(2, "little")
+        elif size <= 0xffffffff:
+            desc, fcs = 0xa0, size.to_bytes(4, "little")
+        else:
+            desc, fcs = 0xe0, size.to_bytes(8, "little")
+        if size > 128 * 1024:
+            raise ValueError("sample tar is too large for one raw zstd block")
+        block_header = ((size << 3) | 1).to_bytes(3, "little")
+        return b"\x28\xb5\x2f\xfd" + bytes([desc]) + fcs + block_header + payload
+    raise ValueError(compression)
+
+
+def build_deb(compression="gz"):
     with open(os.path.join(ROOT, "lang", "examples", "hello.parsa"), "rb") as f:
         hello_source = f.read()
     control = (
@@ -77,17 +126,18 @@ def build_deb():
         "سلام! این فایل از داخل یک بسته‌ی دبیان نصب شده است.\n"
         "Source: /apps/hello-parsa/usr/share/parsa/hello.parsa\n"
     ).encode()
-    control_tar = tar_gz([("./control", control, 0o644, tarfile.REGTYPE, "")])
-    data_tar = tar_gz([
+    control_tar = compress_tar([("./control", control, 0o644, tarfile.REGTYPE, "")], compression)
+    data_tar = compress_tar([
         ("./usr/share/doc/hello-parsa/readme.txt", readme, 0o644,
          tarfile.REGTYPE, ""),
         ("./usr/share/parsa/hello.parsa", hello_source, 0o644,
          tarfile.REGTYPE, ""),
-    ])
+    ], compression)
+    suffix = {"gz": "gz", "xz": "xz", "zst": "zst"}[compression]
     deb = (b"!<arch>\n"
            + ar_member("debian-binary", b"2.0\n")
-           + ar_member("control.tar.gz", control_tar)
-           + ar_member("data.tar.gz", data_tar))
+           + ar_member(f"control.tar.{suffix}", control_tar)
+           + ar_member(f"data.tar.{suffix}", data_tar))
     return deb
 
 
@@ -109,7 +159,9 @@ def build_tarball():
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    for name, data in [("hello-parsa.deb", build_deb()),
+    for name, data in [("hello-parsa.deb", build_deb("gz")),
+                       ("hello-parsa-xz.deb", build_deb("xz")),
+                       ("hello-parsa-zst.deb", build_deb("zst")),
                        ("hello-tar.tar.gz", build_tarball())]:
         path = os.path.join(OUT, name)
         with open(path, "wb") as f:

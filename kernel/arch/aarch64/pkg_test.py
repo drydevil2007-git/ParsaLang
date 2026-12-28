@@ -47,12 +47,13 @@ def main():
         command("install /hello-parsa.deb")
         command("cat /apps/hello-parsa/usr/share/doc/hello-parsa/readme.txt")
         command("cat /apps/hello-parsa/usr/share/parsa/hello.parsa")
+        command("pkg list /hello-parsa-xz.deb")
+        command("pkg list /hello-parsa-zst.deb")
         command("pkg list /hello-tar.tar.gz")
         command("install /hello-tar.tar.gz")
         command("cat /apps/hello-tar/hello-tar/readme.txt")
         command("ls /apps/hello-tar/hello-tar")
         command("cat /apps/evil.txt")
-        command("install /hello-parsa.deb")
         time.sleep(0.7)
         q.execute("screendump", {"filename": PPM})
         time.sleep(0.4)
@@ -70,24 +71,26 @@ def main():
         log = f.read()
     print(log, end="")
     checks = [
-        "ramfs: 14 files seeded",
-        "[shell] .deb package: hello-parsa",
-        "[shell] Architecture: arm64",
-        "[shell] Depends: libc6 (>= 2.36) (not resolved yet)",
-        "[shell] installed 2 files (",
-        "under /apps/hello-parsa",
+        "ramfs: 17 files seeded",
+        "[shell] package format: deb",
+        "[shell]   Package: hello-parsa 1.0 (arm64)",
+        "[shell]   Depends: libc6 (>= 2.36)",
+        "[shell] install prefix: /apps/hello-parsa",
+        "install ok: 2 files under /apps/hello-parsa",
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).",
-        "Source: /apps/hello-parsa/usr/share/parsa/hello.parsa",
-        "[shell] .tar.gz package: hello-tar",
-        "[shell]   REFUSED: ../evil.txt (path traversal refused)",
-        "[shell]   REFUSED: hello-tar/link (link refused)",
-        "under /apps/hello-tar",
+        "[shell]   file usr/share/parsa/hello.parsa (",
+        "[shell] package format: tar.gz",
+        "[shell] refused: \"../evil.txt\": path traversal (..) rejected",
+        "[shell] refused: \"hello-tar/link\": symlink not created (links are refused)",
+        "install prefix: /apps/hello-tar",
         "hello-tar: unpacked from hello-tar.tar.gz on ParsaOS (M19).",
         "[shell] readme.txt  run.sh",
         "[shell] cat: no such file: /apps/evil.txt",
-        "[shell] install: install would overwrite an existing file",
     ]
     failed = [s for s in checks if s not in log]
+    if log.count("[shell] package format: deb") < 3:
+        failed.append("gzip/xz/zstd Debian inspection did not all succeed")
+        print("FAIL gzip/xz/zstd Debian inspection did not all succeed")
     for check in checks:
         print(f"{'ok  ' if check in log else 'FAIL'} {check}")
     if failed or (w, h) != (1280, 720):

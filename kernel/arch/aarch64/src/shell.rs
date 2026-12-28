@@ -91,6 +91,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  run <file> [..]  run .pbc or Linux ELF from ramfs",
                 "  file <name>      detect format + compat profile",
                 "  pkg list <file>  inspect .deb/.tar.gz/.tar package",
+                "                   .deb supports gzip, xz and zstd payloads",
                 "  install <file>   install package under /apps/<name>/",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",

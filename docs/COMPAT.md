@@ -251,7 +251,7 @@ useful and shippable.
 | # | Step | What it proves | Effort / risk |
 |---|------|----------------|---------------|
 | 1 | **Detection (M16, done)** — `file` in the shell: magic-byte identification of ELF/PE/deb/gzip/tar/`PBC1`/`.parsa`, arch and bitness reporting | The taxonomy; UI language for "what is this file" | Done. Low risk. |
-| 2 | **Linux ELF loader + minimal syscalls** — load a static x86_64/ARM64 ELF, implement the ~30 syscalls a hello-world / coreutils-class binary needs (`write`, `read`, `openat`, `mmap`, `brk`, `exit`, …) on the M10 EL0 process model | The whole profile mechanism end-to-end: loader → sandbox → syscall translation | Weeks. Medium risk: ELF loading is documented and bounded; syscall semantics have long tails. Static binaries first, dynamic linking after. |
+| 2 | **Linux ELF loader + minimal syscalls (M18, done for static aarch64)** — static ET_EXEC/ET_DYN ELF64 aarch64 loader (PT_LOAD perms, BSS, RELATIVE/RELR relocations, argc/argv/envp/auxv stack) + Linux syscall translation (`read`/`write`/`openat` on ramfs/`brk`/`mmap`/`munmap`/`mprotect`/`uname`/`fstat`/`exit_group`, unknown → `-ENOSYS` logged once) on the M10 EL0 process model; shell `run /hello.elf` | The whole profile mechanism end-to-end: loader → sandbox → syscall translation | Done (static, one process at a time, read-only ramfs). Remaining: dynamic linking (PT_INTERP + shipped libc), writable overlay filesystem, signals/threads/futex, x86_64 userspace parity. |
 | 3 | **`.deb` unpack + dependencies** — parse `control.tar`, resolve deps against a shipped library set, install into the app overlay | Real-world Linux software, not just test binaries | Weeks–months. Risk is dependency hell, not parsing: version pinning and library coverage decide success. |
 | 4 | **PE loader + Win32 stubs** — load a simple `.exe`, resolve imports against stub DLLs, implement console-mode Win32 (`WriteConsole`, file I/O, registry reads) until a hello-world and then a small real utility run | The Windows profile exists; import-table-driven stub growth becomes measurable | Months. High risk of scope creep: Win32 is enormous. Discipline: implement only what target apps call, log every unimplemented call. |
 | 5 | **Win32 GUI growth + Legacy Win7 profile** — window/message loop mapping onto the ParsaOS GUI (M13), GDI basics, pinned runtime set, registry snapshot/rollback, codepage-1256 + legacy Persian fonts | A real legacy GUI app on screen, typing Persian, state restorable | Months–a year+. Highest risk in the document: GUI semantics, text rendering, and decades of undocumented quirks. This is where Wine's test suite and behavior notes earn their keep. |
@@ -290,10 +290,12 @@ Saying this plainly is part of the design:
 
 This is not a from-scratch fantasy; the pieces it builds on exist:
 
-- **EL0 userspace + syscalls (M10):** per-process page tables, W^X,
-  validated user pointers, a syscall ABI — the exact substrate a profile's
-  syscall/API translation layer sits on. A Linux profile is, mechanically,
-  "another syscall table + a loader" on this foundation.
+- **EL0 userspace + syscalls (M10) + Linux profile (M18):** per-process
+  page tables, W^X, validated user pointers — and since M18 the Linux
+  profile is real on that substrate: a static aarch64 ELF loader plus
+  Linux syscall translation, selected per task by a profile flag. The
+  remaining Linux work is dynamic linking, a writable overlay fs, and
+  the long syscall tail (signals, threads, futex).
 - **ParsaLang + `PBC1` VM (M12/M15):** the Native profile, already running
   in-kernel; detection (M16) treats it as one format among equals, which
   is the point — native wins on merit, not by locking others out.

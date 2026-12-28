@@ -57,7 +57,11 @@ use crate::*;
 //   Input IRQs are handled immediately on whichever task was
 //   interrupted, so keyboard/mouse latency does not wait for idle.
 
-pub(crate) const MAX_TASKS: usize = 7; // idle + A + B + C + shell (m11) + user pid1 + user pid2 (m10)
+pub(crate) const MAX_TASKS: usize = 9; // idle + A + B + C + shell (m11) + user pid1/pid2 (m10) + Linux ELF (m18) + spare
+/// Syscall profile of an EL0 task (m18): native Parsa ABI vs the
+/// Linux compatibility profile (elf.rs). Kernel tasks: native.
+pub(crate) const PROFILE_NATIVE: u8 = 0;
+pub(crate) const PROFILE_LINUX: u8 = 1;
 pub(crate) const QUANTUM_TICKS: u64 = 10; // 10 x 10ms = 100ms quantum
 pub(crate) const TASK_STACK_FRAMES: usize = 16; // 64 KiB per worker task
 pub(crate) const EXCEPTION_FRAME_SIZE: usize = 800; // must match SAVE_REGS asm
@@ -77,6 +81,7 @@ pub(crate) struct Task {
     pub(crate) pid: u64,          // 0 = kernel task, >0 = EL0 user process (m10)
     pub(crate) sp_el0: u64,       // saved user stack pointer (m10; 0 for kernel)
     pub(crate) ttbr0: u64,        // page-table root for this task (m10)
+    pub(crate) profile: u8,       // PROFILE_NATIVE / PROFILE_LINUX (m18)
 }
 
 impl Task {
@@ -91,6 +96,7 @@ impl Task {
         pid: 0,
         sp_el0: 0,
         ttbr0: 0,
+        profile: PROFILE_NATIVE,
     };
 }
 
@@ -120,7 +126,7 @@ extern "C" fn task_exit() -> ! {
 /// switch to it RESTOREs that frame and erets into the entry with
 /// sp = stack_top (16-byte aligned, as AAPCS requires).
 pub(crate) fn sched_spawn(name: &'static str, entry: fn() -> !, uart: &mut Uart) -> bool {
-    sched_spawn_inner(name, entry as usize as u64, 0b0101, 0, 0, 0, kernel_ttbr0(), uart)
+    sched_spawn_inner(name, entry as usize as u64, 0b0101, 0, 0, 0, kernel_ttbr0(), PROFILE_NATIVE, uart)
 }
 
 /// Shared spawn path. Kernel workers enter at EL1h; user processes
@@ -139,6 +145,7 @@ pub(crate) fn sched_spawn_inner(
     pid: u64,
     sp_el0: u64,
     ttbr0: u64,
+    profile: u8,
     uart: &mut Uart,
 ) -> bool {
     // Guard frame + stack frames, must come out contiguous.
@@ -191,6 +198,7 @@ pub(crate) fn sched_spawn_inner(
                     pid,
                     sp_el0,
                     ttbr0,
+                    profile,
                 };
                 let _ = writeln!(
                     uart,
@@ -225,6 +233,7 @@ pub(crate) fn sched_init(uart: &mut Uart) {
             pid: 0,
             sp_el0: 0,
             ttbr0: kernel_ttbr0(),
+            profile: PROFILE_NATIVE,
         };
         SCHED_CURRENT = 0;
     }
@@ -412,3 +421,27 @@ pub(crate) fn task_c() -> ! {
     task_body(2, "C", 250)
 }
 
+
+/// Syscall profile of the current task (m18 dispatch in user.rs).
+pub(crate) fn current_profile() -> u8 {
+    unsafe {
+        let tasks = &raw const TASKS;
+        (*tasks)[SCHED_CURRENT].profile
+    }
+}
+
+/// Retire a non-current task by pid (m18 shell timeout kill). The
+/// caller runs with IRQs masked, so the victim cannot be running;
+/// its slot is simply skipped by round-robin from now on.
+pub(crate) fn sched_kill_pid(pid: u64) -> bool {
+    unsafe {
+        let tasks = &raw mut TASKS;
+        for (i, t) in (*tasks).iter_mut().enumerate() {
+            if t.used && t.pid == pid && i != SCHED_CURRENT {
+                t.used = false;
+                return true;
+            }
+        }
+        false
+    }
+}

@@ -44,6 +44,9 @@ pub extern "C" fn sync_handler(frame_sp: u64) -> u64 {
             far,
             elr
         );
+        if current_profile() == PROFILE_LINUX {
+            crate::elf::note_fault(); // shell wait loop reports + reaps (m18)
+        }
         let _ = writeln!(
             uart,
             "[user] pid {} killed, kernel continues (sched_tick={})",

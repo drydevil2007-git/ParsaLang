@@ -78,6 +78,7 @@ mod blk;
 mod gui;
 mod vm;
 mod filetype;
+mod elf;
 mod inflate;
 mod pkg;
 mod shell;

@@ -103,7 +103,7 @@ impl Ramfs {
         );
         self.put(
             "/readme",
-            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa run file uname uptime clear\nTry: run /hello.pbc   file /samples/app.exe\n"
+            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa run file uname uptime clear\nTry: run /hello.pbc   run /hello.elf   file /samples/app.exe\n"
                 .as_bytes(),
         );
         self.put(
@@ -125,6 +125,19 @@ impl Ramfs {
             include_str!("../../../../lang/examples/hello.parsa").as_bytes(),
         );
         self.put("/hello.pbc", crate::vm::HELLO_PBC);
+        // Milestone 18: a real static aarch64 Linux ELF (PIE,
+        // freestanding, raw syscalls), built from
+        // apps/hello-linux/hello.c by tools/build_hello_elf.sh and
+        // checked in as a binary. `run /hello.elf` loads it under
+        // the Linux compatibility profile (elf.rs).
+        self.put(
+            "/hello.elf",
+            include_bytes!("../../../../apps/hello-linux/hello.elf"),
+        );
+        // Milestone 19: crafted sample packages (tools/
+        // build_sample_packages.py). The tarball intentionally
+        // contains a ../ traversal entry and a symlink; the
+        // installer must refuse both (pkg.rs).
         self.put(
             "/hello-parsa.deb",
             include_bytes!("../../../../apps/packages/hello-parsa.deb"),
@@ -249,7 +262,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello-parsa.deb /hello-tar.tar.gz /samples/*)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {

@@ -20,23 +20,28 @@ jobs:
       - name: Install QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld qemu-system-arm
+          sudo apt-get install -y clang lld qemu-system-arm zstd
       - name: Build seeded app fixtures
         run: |
           sh tools/build_hello_elf.sh
           cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa
+          python tools/build_sample_packages.py
+      - name: Run ParsaLang tests
+        run: cargo test --manifest-path lang/Cargo.toml
       - name: Run host package decoder tests
         working-directory: kernel/arch/aarch64
         run: make test-pkg-host
       - name: Run affected shell, GUI, format and package tests in QEMU
         working-directory: kernel/arch/aarch64
-        run: make test-shell test-gui test-file test-pkg
+        run: make test test-shell test-gui test-file test-elf test-pkg
       - name: Upload serial log and screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: parsaos-m24-evidence
           path: |
+            kernel/arch/aarch64/qemu.log
+            kernel/arch/aarch64/qemu-elf.log
             kernel/arch/aarch64/qemu-shell.log
             kernel/arch/aarch64/qemu-gui.log
             kernel/arch/aarch64/qemu-file.log
@@ -44,5 +49,6 @@ jobs:
             docs/screenshot-m11.png
             docs/screenshot-m13.png
             docs/screenshot-m16.png
+            docs/screenshot-m18.png
             docs/screenshot-m19.png
           if-no-files-found: warn

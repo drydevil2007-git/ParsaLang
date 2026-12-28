@@ -61,7 +61,7 @@ def main():
         command("install /hello-parsa.deb")
         command("ls /apps/hello-parsa/usr/share/doc/hello-parsa")
         command("cat /apps/hello-parsa/usr/share/doc/hello-parsa/readme.txt")
-        command("cat /apps/hello-parsa/usr/share/parsa/hello-parsa.parsa")
+        command("run /apps/hello-parsa/usr/bin/hello", wait=3.0)
         command("cat /apps/parsa-runtime/usr/share/parsa-runtime/runtime.txt")
         command("cat /var/lib/dpkg/status")
         command("install /hello-parsa.deb")
@@ -75,14 +75,15 @@ def main():
         command("pkg list /hello-parsa-xz.deb")
         command("install /hello-parsa-xz.deb")
         command("cat /apps/hello-parsa-xz/usr/share/doc/hello-parsa-xz/readme.txt")
-        command("cat /apps/hello-parsa-xz/usr/share/parsa/hello-parsa-xz.parsa")
+        command("run /apps/hello-parsa-xz/usr/bin/hello", wait=3.0)
         command("install /hello-parsa-zst.deb")
-        command("cat /apps/hello-parsa-zst/usr/share/parsa/hello-parsa-zst.parsa")
+        command("run /apps/hello-parsa-zst/usr/bin/hello", wait=3.0)
         command("pkg list /hello-tar.tar.xz")
         command("install /hello-tar.tar.xz")
         command("cat /apps/hello-tar/hello-tar/readme-xz.txt")
         command("install /hello-tar.tar.zst")
         command("cat /apps/hello-tar/hello-tar/readme-zst.txt")
+        command("install /bad.tar.zst")
         command("echo shell-alive-after-pkg")
         time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
@@ -102,7 +103,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 20 files seeded",
+        "ramfs: 21 files seeded",
         "[shell] package format: deb",
         "[shell]   Package: hello-parsa 1.0 (arm64)",
         "Depends: parsa-runtime (>= 1.0)",
@@ -111,7 +112,7 @@ def main():
         "parsa-runtime 1.0 installed from the local package cache.",
         "Package: parsa-runtime",
         "Status: install ok installed",
-        "hello-parsa.parsa",
+        "usr/bin/hello",
         "hello-parsa 1.0 is already installed",
         "hello-parsa 1.0 - installed from a .deb on ParsaOS (M19).",
         "[shell] package format: tar.gz",
@@ -121,7 +122,7 @@ def main():
         "[shell] cat: no such file: /evil.txt",
         "[shell]   Package: hello-parsa-xz 1.0 (arm64)",
         "[shell] package format: deb",
-        "hello-parsa-zst.parsa",
+        "hello-parsa-zst 1.0 - installed from a .deb on ParsaOS (M24).",
         "install prefix: /apps/hello-parsa-xz",
         "hello-parsa-xz 1.0 - installed from a .deb on ParsaOS (M23).",
         "[shell] package format: tar.xz",
@@ -129,10 +130,14 @@ def main():
         "install prefix: /apps/hello-tar",
         "hello-tar-xz: unpacked from hello-tar.tar.xz on ParsaOS (M23).",
         "hello-tar-zst: unpacked from hello-tar.tar.zst on ParsaOS (M24).",
+        "invalid, unsupported or oversized zstd stream",
         "[shell] shell-alive-after-pkg",
         "tick ",
     ]
     failed = [c for c in checks if c not in log]
+    if log.count("[shell] [exit code 7]") < 3:
+        failed.append("gzip/xz/zstd package ELF did not exit with code 7 three times")
+        print("FAIL expected three installed ELF runs with exit code 7")
     for c in checks:
         print(f"{'ok  ' if c in log else 'FAIL'} {c}")
     # Symlink must not be installed as a file.

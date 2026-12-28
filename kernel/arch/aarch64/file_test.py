@@ -67,6 +67,7 @@ def main():
         command("file /samples/app.deb")
         command("file /samples/app.tar.gz")
         command("file /hello-tar.tar.zst")
+        command("file /bad.tar.zst")
         command("file /samples/app.tar")
         command("file /welcome.txt")
         command("file /samples/blob.bin")
@@ -92,7 +93,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 20 files seeded",
+        "ramfs: 21 files seeded",
         "[shell] app.deb  app.elf  app.exe  app.tar  app.tar.gz  blob.bin",
         # run /hello.pbc: real VM output from the ramfs file
         "[shell] parsa> run /hello.pbc",
@@ -126,6 +127,8 @@ def main():
         "[shell]   Debian package (.deb, ar archive)",
         "[shell] /samples/app.tar.gz (18 bytes)",
         "[shell] /hello-tar.tar.zst (",
+        "zstd-compressed tar archive (.tar.zst)",
+        "[shell] /bad.tar.zst (5 bytes)",
         "zstd-compressed tar archive (.tar.zst)",
         "[shell]   gzip-compressed tar archive (.tar.gz)",
         "[shell] /samples/app.tar (512 bytes)",

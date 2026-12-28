@@ -27,6 +27,7 @@
 
   apps/packages/hello-parsa-zst.deb  zstd-compressed equivalent to the root .deb.
   apps/packages/parsa-runtime_1.0_all.deb  local dependency fixture.
+  Build apps/hello-linux/hello.elf first with tools/build_hello_elf.sh.
 
   apps/packages/hello-tar.tar.xz  milestone 23: XZ-compressed
       tarball (preset 6, CRC64) with hello-tar/readme-xz.txt +
@@ -42,6 +43,7 @@ import gzip
 import io
 import lzma
 import os
+import subprocess
 import tarfile
 
 try:
@@ -94,6 +96,11 @@ def tar_zst(entries):
     payload = tar_bytes(entries)
     if zstd_codec is not None:
         return zstd_codec.compress(payload, level=10)
+    try:
+        return subprocess.run(["zstd", "-q", "-10", "-c"], input=payload,
+                              check=True, capture_output=True).stdout
+    except FileNotFoundError:
+        pass
     size = len(payload)
     if size <= 255:
         descriptor, fcs = 0x20, bytes([size])
@@ -119,8 +126,8 @@ def ar_member(name, data):
 
 
 def build_deb_variant(package, ext, compress, milestone):
-    with open(os.path.join(ROOT, "lang", "examples", "hello.parsa"), "rb") as f:
-        hello_source = f.read()
+    with open(os.path.join(ROOT, "apps", "hello-linux", "hello.elf"), "rb") as f:
+        hello_elf = f.read()
     control = (
         f"Package: {package}\n"
         "Version: 1.0\n"
@@ -134,11 +141,11 @@ def build_deb_variant(package, ext, compress, milestone):
     readme = (
         f"{package} 1.0 - installed from a .deb on ParsaOS ({milestone}).\n"
         "سلام! این فایل از داخل یک بسته‌ی دبیان نصب شده است.\n"
-        f"Source: /apps/{package}/usr/share/parsa/{package}.parsa\n"
+        f"Run it: run /apps/{package}/usr/bin/hello\n"
     ).encode()
     control_tar = compress([("./control", control, 0o644, tarfile.REGTYPE, "")])
     data_tar = compress([
-        (f"./usr/share/parsa/{package}.parsa", hello_source, 0o644, tarfile.REGTYPE, ""),
+        ("./usr/bin/hello", hello_elf, 0o755, tarfile.REGTYPE, ""),
         (f"./usr/share/doc/{package}/readme.txt", readme, 0o644,
          tarfile.REGTYPE, ""),
     ])
@@ -157,7 +164,7 @@ def build_deb_xz():
     return build_deb_variant("hello-parsa-xz", "xz", tar_xz, "M23")
 
 def build_deb_zst():
-    return build_deb_variant("hello-parsa-zst", "zst", tar_zst, "M23")
+    return build_deb_variant("hello-parsa-zst", "zst", tar_zst, "M24")
 
 def build_runtime_deb():
     control = ("Package: parsa-runtime\nVersion: 1.0\nArchitecture: all\n"

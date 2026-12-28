@@ -44,6 +44,14 @@ The full OFL text is available at https://scripts.sil.org/OFL .
 Regenerate the atlas with `python3 tools/gen_font.py` (needs Pillow
 and the two fonts installed).
 
+## Kernel dependencies
+
+The M24 zstd decoder currently uses the upstream `zstd-codec` 0.11 crate
+([source and license](https://crates.io/crates/zstd-codec/0.11.5)), under
+Apache-2.0. ParsaOS uses its `no_std` slice decoder with an explicit output
+limit; no crate source is copied into this repository. This is a third-party
+decoder, not a from-scratch ParsaOS implementation.
+
 ## Format specifications
 
 `kernel/arch/aarch64/src/xz.rs` (milestone 23 XZ/LZMA2 decoder) is

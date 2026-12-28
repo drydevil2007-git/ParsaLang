@@ -165,6 +165,8 @@ impl Ramfs {
             "/hello-tar.tar.zst",
             include_bytes!("../../../../apps/packages/hello-tar.tar.zst"),
         );
+        // Deliberately malformed frame for error-path coverage.
+        self.put("/bad.tar.zst", &[0x28, 0xb5, 0x2f, 0xfd, 0x00]);
         // Resolver fixture: dependencies install only from this explicit local cache.
         self.put(
             "/var/cache/parsa/debs/parsa-runtime_1.0_all.deb",

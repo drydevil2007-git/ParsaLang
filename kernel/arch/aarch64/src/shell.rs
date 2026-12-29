@@ -126,6 +126,11 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  db run <file>    run a .sql script from ramfs",
                 "  print <f> [out]  render text to PDF (default /print/out.pdf)",
                 "  dongle [verify f] verify the signed license dongle",
+                "  ifconfig         show network config (virtio-net)",
+                "  ping <ip|host>   ICMP echo",
+                "  wget <url> [out] HTTP GET into ramfs",
+                "  browse <url>     fetch a page and open the browser",
+                "  scroll <n>       scroll the browser page by n lines",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -282,6 +287,11 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "db" => db_command(fs, rest),
         "print" => print_command(fs, rest),
         "dongle" => dongle_command(fs, rest),
+        "ifconfig" | "ip" => ifconfig_command(),
+        "ping" => ping_command(rest),
+        "wget" => wget_command(rest),
+        "browse" => browse_command(rest),
+        "scroll" => scroll_command(rest),
         "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
         "uptime" | "tick" => shell_out(&format!(
             "up {}s (sched ticks {}, switches {}, keys dropped {})",
@@ -677,6 +687,192 @@ fn run_elf(path: &str, bytes: &[u8], args: &[String]) {
         kprintln!("[linux] {} exited with code {}", path, code);
     }
     crate::elf::reap();
+}
+
+/// Milestone 28: `ifconfig` / `ip` — network configuration summary.
+fn ifconfig_command() {
+    if !crate::net::ready() {
+        shell_out("[net] no network device (run QEMU with -netdev user,id=n0 -device virtio-net-device,netdev=n0)");
+        return;
+    }
+    shell_out(&format!("[net] device {}", crate::net::device_string()));
+    shell_out(&format!("[net] ip {}", crate::net::ip_string()));
+    shell_out(&format!("[net] gateway {}", crate::net::gateway_string()));
+    shell_out(&format!("[net] dns {}", crate::net::dns_string()));
+    shell_out(&format!("[net] mac {}", crate::net::mac_string()));
+    shell_out(&format!(
+        "[net] frames rx={} tx={}",
+        crate::net::rx_packets(),
+        crate::net::tx_packets()
+    ));
+}
+
+/// Milestone 28: `ping <ip|host>` — three ICMP echoes.
+fn ping_command(rest: &str) {
+    let target = rest.split_whitespace().next().unwrap_or("");
+    if target.is_empty() {
+        shell_out("usage: ping <ip|host>");
+        return;
+    }
+    let ip = match crate::net::resolve(target, 3000) {
+        Ok(ip) => ip,
+        Err(e) => {
+            shell_out(&format!("ping: {}: {}", target, e));
+            return;
+        }
+    };
+    let ip_s = crate::net::ip_to_string(ip);
+    shell_out(&format!("PING {} ({}): 3 echoes", target, ip_s));
+    let mut ok = 0u32;
+    for seq in 1..=3u16 {
+        match crate::net::ping(ip, 1500) {
+            Ok(ms) => {
+                ok += 1;
+                shell_out(&format!(
+                    "[net] ping {}: reply seq={} time={}ms",
+                    ip_s, seq, ms
+                ));
+            }
+            Err(e) => {
+                shell_out(&format!("[net] ping {}: seq={} {}", ip_s, seq, e));
+                break;
+            }
+        }
+    }
+    if ok > 0 {
+        shell_out(&format!("[net] ping {}: {}/3 replies", ip_s, ok));
+    }
+}
+
+/// Milestone 28: `wget <url> [out]` — HTTP GET into ramfs.
+fn wget_command(rest: &str) {
+    let mut parts = rest.split_whitespace();
+    let url = parts.next().unwrap_or("");
+    if url.is_empty() {
+        shell_out("usage: wget <http-url> [out-file]");
+        return;
+    }
+    let out = parts.next().unwrap_or("/downloads/index.html");
+    let path = match crate::ramfs::validate(out) {
+        Ok(p) => p,
+        Err(e) => {
+            shell_out(&format!("wget: {}: {}", out, e));
+            return;
+        }
+    };
+    kprintln!("[net] GET {}", url);
+    match crate::net::http_get(url, 8000) {
+        Ok((u, resp)) => {
+            let bytes = resp.body.len();
+            kprintln!(
+                "[net] {} -> HTTP {} {} ({} bytes) from {}:{}",
+                url,
+                resp.status,
+                resp.reason,
+                bytes,
+                u.host,
+                u.port
+            );
+            shell_out(&format!(
+                "[net] GET {} -> HTTP {} {} ({} bytes)",
+                url, resp.status, resp.reason, bytes
+            ));
+            if resp.status != 200 {
+                shell_out(&format!("wget: HTTP status {}", resp.status));
+                return;
+            }
+            crate::ramfs::ramfs().put(&path, &resp.body);
+            shell_out(&format!("saved {} ({} bytes)", path, bytes));
+        }
+        Err(e) => {
+            kprintln!("[net] GET {} failed: {}", url, e);
+            shell_out(&format!("wget: {}: {}", url, e));
+        }
+    }
+}
+
+/// Milestone 28: `browse <url>` — fetch HTML, lay it out, open the
+/// browser window.
+fn browse_command(rest: &str) {
+    let url = rest.split_whitespace().next().unwrap_or("");
+    if url.is_empty() {
+        shell_out("usage: browse <http-url>");
+        return;
+    }
+    kprintln!("[browser] loading {}", url);
+    match crate::net::http_get(url, 8000) {
+        Ok((u, resp)) => {
+            if resp.status != 200 {
+                kprintln!("[browser] {} -> HTTP {}", url, resp.status);
+                shell_out(&format!(
+                    "[browser] error: HTTP {} {}",
+                    resp.status, resp.reason
+                ));
+                return;
+            }
+            let html = String::from_utf8_lossy(&resp.body).into_owned();
+            let (title, blocks) = crate::browser::parse_html(&html);
+            let lines = crate::browser::layout(
+                &blocks,
+                crate::gui::browser_text_width(),
+                &crate::gui::measure_styled,
+            );
+            let title = if title.is_empty() {
+                blocks
+                    .iter()
+                    .find(|b| b.style == crate::browser::Style::H1)
+                    .map(|b| b.text.clone())
+                    .unwrap_or_else(|| u.host.clone())
+            } else {
+                title
+            };
+            let total = lines.len();
+            kprintln!(
+                "[browser] GET {} -> HTTP {} ({} bytes, {} blocks, {} lines)",
+                url,
+                resp.status,
+                resp.body.len(),
+                blocks.len(),
+                total
+            );
+            kprintln!("[browser] title: {} | url: {}", title, url);
+            crate::browser::set_page(url, &title, lines);
+            if crate::gui::open_browser(url) {
+                shell_out(&format!(
+                    "[browser] {} - {} lines, {} bytes",
+                    title,
+                    total,
+                    resp.body.len()
+                ));
+            } else {
+                shell_out(&format!("[browser] {} - {} lines (no gui)", title, total));
+            }
+        }
+        Err(e) => {
+            kprintln!("[browser] error: {}: {}", url, e);
+            shell_out(&format!("[browser] error: {}", e));
+        }
+    }
+}
+
+/// Milestone 28: `scroll <n>` — scroll the browser page.
+fn scroll_command(rest: &str) {
+    let arg = rest.trim();
+    if arg.is_empty() {
+        shell_out("usage: scroll <lines> (negative scrolls up)");
+        return;
+    }
+    let Ok(n) = arg.parse::<i32>() else {
+        shell_out("scroll: number expected");
+        return;
+    };
+    match crate::browser::scroll_by(n) {
+        Some((pos, total)) => {
+            shell_out(&format!("[browser] scroll {}/{}", pos, total));
+            crate::gui::mark_dirty();
+        }
+        None => shell_out("[browser] no page loaded"),
+    }
 }
 
 /// Shell task entry: consume key events, edit the line, run

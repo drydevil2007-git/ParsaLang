@@ -419,6 +419,7 @@ enum WinKind {
     Terminal,
     Viewer,
     Settings,
+    Browser,
 }
 
 impl WinKind {
@@ -427,6 +428,7 @@ impl WinKind {
             WinKind::Terminal => "terminal",
             WinKind::Viewer => "viewer",
             WinKind::Settings => "settings",
+            WinKind::Browser => "browser",
         }
     }
 }
@@ -587,6 +589,64 @@ impl GuiState {
         serial_line("[gui]", &format!("viewer path={} ({} bytes)", full, bytes));
         Some(id)
     }
+
+    fn open_browser(&mut self, url: &str) -> Option<u32> {
+        let title = format!("Browser - {}", crate::browser::title());
+        if let Some(pos) = self.windows.iter().position(|w| w.kind == WinKind::Browser) {
+            let id;
+            {
+                let w = &mut self.windows[pos];
+                w.minimized = false;
+                w.path = String::from(url);
+                w.title = title;
+                id = w.id;
+            }
+            self.raise(id);
+            serial_line("[gui]", &format!("browser url={}", url));
+            return Some(id);
+        }
+        let id = self.alloc_id();
+        self.windows.push(Window {
+            id,
+            kind: WinKind::Browser,
+            title,
+            path: String::from(url),
+            x: 170,
+            y: 56,
+            w: 940,
+            h: 550,
+            minimized: false,
+        });
+        serial_line("[gui]", &format!("open browser (id {})", id));
+        Some(id)
+    }
+}
+
+/// Open (or retarget + raise) the browser window for `url`.
+/// Called by the shell `browse` command with IRQs masked.
+pub(crate) fn open_browser(url: &str) -> bool {
+    if unsafe { GUI_STATE.is_null() } {
+        return false;
+    }
+    let ok = state().open_browser(url).is_some();
+    if ok {
+        mark_dirty();
+    }
+    ok
+}
+
+/// Text width available inside the browser window's content well.
+pub(crate) fn browser_text_width() -> i32 {
+    892
+}
+
+/// Width of `text` at scale `num/den` of the 36px glyph atlas,
+/// shaped through the RTL engine — used by the HTML line wrapper.
+pub(crate) fn measure_styled(text: &str, num: i32, den: i32) -> i32 {
+    let seen = rtl::line(text);
+    seen.iter()
+        .map(|v| glyph_advance(v.ch) * 3 * num / (2 * den))
+        .sum()
 }
 
 /// Open (or retarget + raise) the viewer window for `path`.
@@ -1128,6 +1188,125 @@ fn draw_viewer(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: 
     }
 }
 
+/// Browser window (m28): renders the loaded HTML page's wrapped
+/// lines from the scroll offset, with a URL/position status bar and
+/// a scrollbar thumb on the right edge.
+fn draw_browser(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
+    scr_rrect(cx0, cy0, cx1 - cx0, cy1 - cy0, 14, 0x000000, 96);
+    if !crate::browser::has_page() {
+        draw_window_text_line(
+            "No page loaded. Try: browse http://10.0.2.2:8000/",
+            cx0 + 12,
+            cx1 - 12,
+            cy0 + 10,
+            MUTED,
+        );
+        return;
+    }
+    let total = crate::browser::line_count();
+    let scroll = crate::browser::scroll_pos();
+    let left = cx0 + 12;
+    let right = cx1 - 12;
+    let bottom = cy1 - 34;
+    let mut y = cy0 + 8;
+    let mut i = scroll;
+    let mut visible = 0usize;
+    while i < total {
+        let Some(line) = crate::browser::line_at(i) else {
+            break;
+        };
+        let (num, den, line_h, color, base_off) = match line.style {
+            crate::browser::Style::H1 => (1, 1, 46, 0xFFFFFF, 34),
+            crate::browser::Style::H2 => (5, 6, 40, 0xFFFFFF, 28),
+            crate::browser::Style::H3 => (2, 3, 32, 0xC7D2FE, 22),
+            crate::browser::Style::Body => (2, 3, 28, 0xEDEDF2, 20),
+            crate::browser::Style::ListItem => (2, 3, 28, 0xEDEDF2, 20),
+            crate::browser::Style::Link => (2, 3, 28, 0x7AB8FF, 20),
+            crate::browser::Style::Muted => (2, 3, 28, 0xA6A6AE, 20),
+            crate::browser::Style::Code => (1, 2, 24, 0xA7F3D0, 17),
+            crate::browser::Style::Rule => (2, 3, 16, 0x3A3F52, 0),
+        };
+        if y + line_h > bottom {
+            break;
+        }
+        if line.style == crate::browser::Style::Rule {
+            scr_rect(left, y + 8, right - left, 2, 0x3A3F52);
+        } else if !line.text.is_empty() {
+            draw_styled_line(
+                left + line.indent,
+                right,
+                y + base_off,
+                color,
+                &line.text,
+                num,
+                den,
+            );
+        }
+        y += line_h;
+        i += 1;
+        visible += 1;
+    }
+    // Status bar: URL and position/total lines.
+    scr_rect(cx0 + 12, bottom + 4, cx1 - cx0 - 24, 1, 0x2A2F42);
+    let url = crate::browser::url();
+    let pos = format!(
+        "{}  [{} / {}]",
+        url,
+        (scroll + 1).min(total.max(1)),
+        total
+    );
+    draw_window_text_line(&pos, cx0 + 14, cx1 - 14, bottom + 10, MUTED);
+    // Scrollbar track + thumb on the right edge.
+    let track_x = cx1 - 8;
+    let track_y = cy0 + 8;
+    let track_h = (bottom - track_y).max(1);
+    scr_rrect(track_x, track_y, 4, track_h, 2, 0xFFFFFF, 18);
+    if total > 0 {
+        let thumb_h = ((track_h as usize * visible.max(1)) / total).clamp(24, track_h as usize) as i32;
+        let denom = total.saturating_sub(visible.max(1)).max(1) as i32;
+        let thumb_y = track_y + ((track_h - thumb_h) * scroll as i32 / denom).clamp(0, track_h - thumb_h);
+        scr_rrect(track_x, thumb_y, 4, thumb_h, 2, 0xFFFFFF, 150);
+    }
+    let _ = win;
+}
+
+/// Draw a shaped, bidi-ordered line at scale `num/den` of the 36px
+/// atlas; RTL lines align to `right`, LTR to `left`.
+fn draw_styled_line(
+    left: i32,
+    right: i32,
+    baseline: i32,
+    rgb: u32,
+    text: &str,
+    num: i32,
+    den: i32,
+) {
+    let seen = rtl::line(text);
+    let width: i32 = seen
+        .iter()
+        .map(|v| glyph_advance(v.ch) * 3 * num / (2 * den))
+        .sum();
+    let start = if rtl::starts_rtl(text) {
+        (right - width).max(left)
+    } else {
+        left
+    };
+    let mut pen = start;
+    let mut prev: Option<(i32, i32)> = None;
+    for v in &seen {
+        if rtl::mark(v.ch) {
+            if let Some((prev_pen, prev_adv)) = prev {
+                let gw = font_fa::glyph(v.ch).map_or(0, |g| g.w as i32 * num / den);
+                draw_glyph_s(prev_pen + (prev_adv - gw) / 2, baseline, v.ch, rgb, num, den);
+            }
+            continue;
+        }
+        let adv = draw_glyph_s(pen, baseline, v.ch, rgb, num, den);
+        prev = Some((pen, adv));
+        pen += adv;
+    }
+}
+
 /// Settings window (m21): wallpaper hue swatches, keyboard layout
 /// toggle, about. Click regions mirror settings_click().
 fn draw_settings(st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
@@ -1206,6 +1385,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
         WinKind::Terminal => (0x1C1C22, ">"),
         WinKind::Viewer => (0x0A84FF, "F"),
         WinKind::Settings => (0x3A3A42, "S"),
+        WinKind::Browser => (0x5856D6, "B"),
     };
     scr_rrect(win.x + 16, win.y + 10, 28, 28, 8, chip, 255);
     scr_rframe(win.x + 16, win.y + 10, 28, 28, 8, 0xFFFFFF, 40);
@@ -1239,6 +1419,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
         WinKind::Terminal => draw_terminal(st, win, cx0, cy0, cx1, cy1),
         WinKind::Viewer => draw_viewer(st, win, cx0, cy0, cx1, cy1),
         WinKind::Settings => draw_settings(st, win, cx0, cy0, cx1, cy1),
+        WinKind::Browser => draw_browser(st, win, cx0, cy0, cx1, cy1),
     }
     reset_clip();
 }
@@ -1456,7 +1637,16 @@ pub(crate) fn on_mouse_event(ev_type: u16, code: u16, value: u32) {
                 st.pending_y =
                     (st.pending_y + value as i32).clamp(0, FB_HEIGHT as i32 - 1)
             }
-            _ => {} // wheel etc.: ignored for now
+            8 => {
+                // REL_WHEEL: scroll the browser page under the cursor.
+                if value != 0 {
+                    if let Some((pos, total)) = crate::browser::scroll_by(-(value as i32) * 3) {
+                        serial_line("[browser]", &format!("wheel scroll {}/{}", pos, total));
+                        mark_dirty();
+                    }
+                }
+            }
+            _ => {}
         },
         EV_KEY => {
             // BTN_LEFT and the touch/pen equivalents all press.

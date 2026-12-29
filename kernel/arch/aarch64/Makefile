@@ -123,6 +123,15 @@ test-m27: build
 test-m27-host:
 	sh ../../../tools/test_m27_host.sh
 
+# Milestone 28: virtio-net + IPv4/ICMP/DNS/TCP/HTTP + HTML browser window
+# (drives a host HTTP server through QEMU user networking)
+test-m28: build
+	python3 m28_test.py
+
+# Host tests for M28 modules (netstack protocols + browser HTML/layout)
+test-m28-host:
+	sh ../../../tools/test_m28_host.sh
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

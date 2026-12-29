@@ -39,6 +39,9 @@ jobs:
       - name: Run host M27 tests (sha256, RSA, SQL database, dongle, PDF)
         working-directory: kernel/arch/aarch64
         run: make test-m27-host
+      - name: Run host M28 tests (network protocols + HTML browser)
+        working-directory: kernel/arch/aarch64
+        run: make test-m28-host
       - name: Run aarch64 QEMU tests (shell, GUI, format, ELF, dynamic, packages)
         working-directory: kernel/arch/aarch64
         run: |
@@ -50,6 +53,7 @@ jobs:
           make test-dyn
           make test-pkg
           make test-m27
+          make test-m28
       - name: Run x86_64 QEMU tests (desktop, PE/DLL, ring-3 isolation, Win32 window)
         run: |
           make -C kernel/arch/x86_64 test
@@ -69,6 +73,7 @@ jobs:
             kernel/arch/aarch64/qemu-pkg.log
             kernel/arch/aarch64/qemu-m27-boot1.log
             kernel/arch/aarch64/qemu-m27-boot2.log
+            kernel/arch/aarch64/qemu-m28.log
             kernel/arch/x86_64/qemu.log
             kernel/arch/x86_64/qemu-desktop.log
             docs/screenshot-*.png

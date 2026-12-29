@@ -89,6 +89,10 @@ mod rsa;
 mod db;
 mod print;
 mod dongle;
+#[allow(dead_code)] // protocol helpers exercised by host tests
+mod netstack;
+mod net;
+mod browser;
 mod shell;
 mod handlers;
 mod arch_asm;
@@ -205,6 +209,8 @@ pub extern "C" fn kernel_main() -> ! {
     // ParsaFS snapshot over it, set up shell state, and bring up
     // the milestone-13 desktop (terminal + viewer windows).
     blk::init(&mut uart);
+    // Milestone 28: polled virtio-net (QEMU user networking).
+    net::init(&mut uart);
     ramfs::ramfs_init(&mut uart);
     shell_init_state();
     shell::db_load();

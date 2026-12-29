@@ -184,6 +184,20 @@ impl Ramfs {
         );
         // Deliberately malformed frame for error-path coverage.
         self.put("/bad.tar.zst", &[0x28, 0xb5, 0x2f, 0xfd, 0x00]);
+        // Milestone 27: signed software dongle licenses (tools/build_licenses.py)
+        // and a SQL demo script for the native database engine.
+        self.put(
+            "/etc/parsa-dongle.lic",
+            include_bytes!("../../../../apps/licenses/parsa-dongle.lic"),
+        );
+        self.put(
+            "/etc/parsa-dongle-bad.lic",
+            include_bytes!("../../../../apps/licenses/parsa-dongle-bad.lic"),
+        );
+        self.put(
+            "/sql/demo.sql",
+            "CREATE TABLE customers (id INTEGER, name TEXT, city TEXT);\nINSERT INTO customers VALUES (1, 'علی رضایی', 'تهران'), (2, 'Sara Ahmadi', 'Shiraz'), (3, 'مریم کریمی', 'تهران');\nSELECT id, name, city FROM customers ORDER BY id;\nSELECT name FROM customers WHERE city = 'تهران';\n".as_bytes(),
+        );
         // Resolver fixture: dependencies install only from this explicit local cache.
         self.put(
             "/var/cache/parsa/debs/parsa-runtime_1.0_all.deb",

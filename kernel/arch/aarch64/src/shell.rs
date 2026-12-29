@@ -35,6 +35,35 @@ pub(crate) static mut SHELL_HISTORY: Vec<String> = Vec::new();
 pub(crate) static mut SHELL_LINE: String = String::new();
 pub(crate) static mut SHELL_FA: bool = false;
 
+// Milestone 27: native database instance + boot-time table load.
+static mut DB: Option<crate::db::Database> = None;
+
+fn db() -> &'static mut crate::db::Database {
+    unsafe {
+        let slot = &mut *(&raw mut DB);
+        slot.get_or_insert_with(crate::db::Database::new)
+    }
+}
+
+pub(crate) fn db_load() {
+    let fs = crate::ramfs::ramfs();
+    let paths: Vec<String> = fs.paths();
+    let mut loaded = 0usize;
+    for p in paths {
+        if p.starts_with("/var/lib/parsadb/") && p.ends_with(".db") {
+            if let Some(bytes) = fs.read(&p) {
+                match db().load(bytes) {
+                    Ok(()) => loaded += 1,
+                    Err(e) => kprintln!("[db] load {} failed: {}", p, e),
+                }
+            }
+        }
+    }
+    if loaded > 0 {
+        kprintln!("[db] loaded {} table(s) from /var/lib/parsadb", loaded);
+    }
+}
+
 /// Seed banner lines (kernel_main, before the shell task runs, so
 /// the first GUI frame already shows them in the terminal window).
 pub(crate) fn shell_init_state() {
@@ -93,6 +122,10 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  pkg list <file>  inspect .deb/.tar.gz/.tar.xz/.tar.zst/.tar package",
                 "  install <file>   install package under /apps/<name>/",
                 "                   resolves Depends from /var/cache/parsa/debs/",
+                "  db <sql>         run SQL on the native database",
+                "  db run <file>    run a .sql script from ramfs",
+                "  print <f> [out]  render text to PDF (default /print/out.pdf)",
+                "  dongle [verify f] verify the signed license dongle",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -246,6 +279,9 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 }
             }
         }
+        "db" => db_command(fs, rest),
+        "print" => print_command(fs, rest),
+        "dongle" => dongle_command(fs, rest),
         "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
         "uptime" | "tick" => shell_out(&format!(
             "up {}s (sched ticks {}, switches {}, keys dropped {})",
@@ -259,6 +295,130 @@ pub(crate) fn shell_exec(cmdline: &str) {
             gui::mark_dirty();
         },
         other => shell_out(&format!("unknown command: {} (try help)", other)),
+    }
+}
+
+/// Milestone 27: SQL on the native database (`db`, `db run <file>`).
+fn db_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        let tables = db().table_list();
+        if tables.is_empty() {
+            shell_out("db: no tables (try: db CREATE TABLE ... or db run /sql/demo.sql)");
+            return;
+        }
+        for (name, cols, rows) in tables {
+            shell_out(&format!("table {} ({} columns, {} rows)", name, cols, rows));
+        }
+        return;
+    }
+    if let Some(path) = rest.strip_prefix("run ").map(|s| s.trim()) {
+        if let Some(text) = fs.read_string(path) {
+            for stmt in crate::db::split_statements(&text) {
+                run_db_stmt(fs, &stmt);
+            }
+        } else {
+            shell_out(&format!("db: no such file: {}", path));
+        }
+        return;
+    }
+    let stmt = rest.trim_end_matches(';').trim();
+    run_db_stmt(fs, stmt);
+}
+
+fn run_db_stmt(fs: &mut crate::ramfs::Ramfs, stmt: &str) {
+    if stmt.trim().is_empty() {
+        return;
+    }
+    match db().execute(stmt) {
+        Ok(out) => {
+            if out.is_select {
+                shell_out(&format!("[db] {}", out.columns.join(" | ")));
+                for row in &out.rows {
+                    shell_out(&format!("[db] {}", row.join(" | ")));
+                }
+                shell_out(&format!(
+                    "[db] ({} row{})",
+                    out.rows.len(),
+                    if out.rows.len() == 1 { "" } else { "s" }
+                ));
+            } else {
+                shell_out(&format!("[db] ok: {}", out.message));
+            }
+            if let Some(k) = &out.touched {
+                if let Some(bytes) = db().serialize(k) {
+                    fs.put(&format!("/var/lib/parsadb/{}.db", k), &bytes);
+                }
+            }
+            if let Some(k) = &out.dropped {
+                fs.remove(&format!("/var/lib/parsadb/{}.db", k));
+            }
+        }
+        Err(e) => shell_out(&format!("[db] error: {}", e)),
+    }
+}
+
+/// Milestone 27: render a text file to PDF (`print <file> [out.pdf]`).
+fn print_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
+    let mut words = rest.split_whitespace();
+    let path = words.next().unwrap_or("");
+    let out_path = words.next().unwrap_or("/print/out.pdf");
+    if path.is_empty() {
+        shell_out("usage: print <file> [out.pdf]");
+        return;
+    }
+    let Some(text) = fs.read_string(path) else {
+        shell_out(&format!("print: no such file: {}", path));
+        return;
+    };
+    let out_norm = crate::ramfs::normalize(out_path);
+    if let Err(e) = crate::ramfs::validate(&out_norm) {
+        shell_out(&format!("print: {}", e));
+        return;
+    }
+    let shown = crate::ramfs::normalize(path);
+    let title = shown.rsplit('/').next().unwrap_or("document");
+    let (pdf, st) = crate::print::render_pdf(&text, title);
+    fs.put(&out_norm, &pdf);
+    shell_out(&format!(
+        "[print] wrote {} ({} bytes, {} page{}, {} lines, {} Persian RTL)",
+        out_norm,
+        st.bytes,
+        st.pages,
+        if st.pages == 1 { "" } else { "s" },
+        st.lines,
+        st.persian_lines
+    ));
+    shell_out("[print] PDF 1.4 with embedded 612x792 RGB page image (render-to-PDF)");
+}
+
+/// Milestone 27: verify the signed software dongle license.
+fn dongle_command(fs: &crate::ramfs::Ramfs, rest: &str) {
+    let path = if rest.is_empty() {
+        "/etc/parsa-dongle.lic"
+    } else if let Some(p) = rest.strip_prefix("verify ") {
+        p.trim()
+    } else {
+        rest.trim()
+    };
+    let Some(text) = fs.read_string(path) else {
+        shell_out(&format!("dongle: no license at {}", path));
+        return;
+    };
+    match crate::dongle::verify_license(&text) {
+        Ok(info) => {
+            for line in crate::dongle::summary(&info).lines() {
+                shell_out(line);
+            }
+            kprintln!("[dongle] valid license for {} ({})", info.app, info.vendor);
+        }
+        Err(e) => {
+            shell_out(&format!(
+                "dongle: INVALID license ({}): dongle missing or tampered",
+                e
+            ));
+            kprintln!("[dongle] rejected {}: {}", path, e);
+        }
     }
 }
 

@@ -114,6 +114,15 @@ test-pkg-host:
 test-settings: build
 	python3 settings_test.py
 
+# Milestone 27: SQL database + ParsaFS persistence, PDF printing, signed
+# license dongle (two boots on a 1 MiB virtio-blk disk)
+test-m27: build
+	python3 m27_test.py
+
+# Host tests for M27 modules (sha256/rsa/db/dongle/print)
+test-m27-host:
+	sh ../../../tools/test_m27_host.sh
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

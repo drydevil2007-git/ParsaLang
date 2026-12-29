@@ -27,6 +27,7 @@ pub(crate) enum Kind {
     Xz,
     Zstd,
     Tar,
+    Pdf,
     Text,
     Unknown,
 }
@@ -164,6 +165,9 @@ fn is_text(b: &[u8]) -> bool {
 /// Detect the format of `bytes` (path used only for extension hints
 /// where magic alone is ambiguous: .tar.gz, .parsa source).
 pub(crate) fn detect(path: &str, b: &[u8]) -> Detection {
+    if b.starts_with(b"%PDF-") {
+        return det(Kind::Pdf, "PDF document (ParsaOS print output)".into(), "native Parsa");
+    }
     if b.is_empty() {
         return det(Kind::Empty, "empty file".into(), "none");
     }

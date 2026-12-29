@@ -84,6 +84,11 @@ mod dynlink;
 mod inflate;
 mod xz;
 mod pkg;
+mod sha256;
+mod rsa;
+mod db;
+mod print;
+mod dongle;
 mod shell;
 mod handlers;
 mod arch_asm;
@@ -202,6 +207,7 @@ pub extern "C" fn kernel_main() -> ! {
     blk::init(&mut uart);
     ramfs::ramfs_init(&mut uart);
     shell_init_state();
+    shell::db_load();
     if !gui::init(&mut uart) {
         let _ = writeln!(uart, "  gui: init failed, continuing headless (serial only)");
     }

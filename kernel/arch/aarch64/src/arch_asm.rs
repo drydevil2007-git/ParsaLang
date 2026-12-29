@@ -134,6 +134,32 @@ pub(crate) unsafe fn write_sp_el0(sp_el0: u64) {
     asm!("msr SP_EL0, {}", in(reg) sp_el0, options(nostack, preserves_flags));
 }
 
+/// Read TPIDR_EL0 (`mrs {}, TPIDR_EL0`): the current task's user
+/// thread pointer (m25 TLS). EL0 code reads it directly for
+/// __thread variables, so it is per-task state saved/restored on
+/// every switch exactly like SP_EL0. Clobbers: only the output.
+///
+/// # Safety
+/// EL1 only in this kernel's use; value meaningful for the
+/// currently installed task.
+#[inline(always)]
+pub(crate) unsafe fn read_tpidr_el0() -> u64 {
+    let tp: u64;
+    asm!("mrs {}, TPIDR_EL0", out(reg) tp, options(nostack, preserves_flags));
+    tp
+}
+
+/// Write TPIDR_EL0 (`msr TPIDR_EL0, {}`): install the incoming
+/// task's thread pointer before `eret` to EL0 (0 for kernel tasks
+/// and native processes, which do not use TLS). Clobbers: none.
+///
+/// # Safety
+/// EL1 only; `tp` must be the incoming task's saved TPIDR_EL0.
+#[inline(always)]
+pub(crate) unsafe fn write_tpidr_el0(tp: u64) {
+    asm!("msr TPIDR_EL0, {}", in(reg) tp, options(nostack, preserves_flags));
+}
+
 /// Install a new TTBR0_EL1 page-table root and flush the TLB:
 /// `msr TTBR0_EL1` + `dsb sy` + `tlbi vmalle1is` + `dsb sy` +
 /// `isb`, in one `asm!` block so the architecturally required

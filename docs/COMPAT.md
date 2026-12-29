@@ -111,16 +111,23 @@ Linux syscalls, we translate them onto ParsaOS primitives. On top of that:
   resolving them against a library set we ship or fetch, and laying files
   into the app's overlay filesystem so `/usr/lib/...` paths resolve without
   polluting the host. Unpacking covers uncompressed, gzip and (milestone 23,
-  in-kernel XZ/LZMA2 decoder `xz.rs`) xz members — the `data.tar.xz` real
-  distro `.deb`s use; zstd/bzip2 members are still rejected honestly.
+  in-kernel XZ/LZMA2 decoder `xz.rs`) xz and (milestone 24) zstd members — the
+  `data.tar.xz`/`data.tar.zst` real distro `.deb`s use; bzip2 members
+  are still rejected honestly.
 - **`.tar.gz` / `.tar.xz` / tarballs:** unpack into the sandbox; if it contains ELF
   binaries, run them under this profile; if it is source, we do not pretend
   to build it (no compiler toolchain promise — that is a different project).
-- Dynamic linking: real Linux binaries expect `ld-linux` and glibc. We
-  either ship a glibc-compatible library set in the profile image or
-  implement the dynamic loader and the libc surface ourselves. Shipping
-  known-good libraries (GPL/LGPL-licensed, compatible with our GPL-3.0) is
-  the pragmatic path; see Licensing.
+- Dynamic linking (milestone 25): the kernel itself is the dynamic
+  linker. PT_INTERP programs load, DT_NEEDED libraries are found in
+  the profile filesystem (`/lib`, `/usr/lib`, RUNPATH/`$ORIGIN`),
+  relocated (RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT/COPY/IRELATIVE, TLS
+  TPREL/DTPREL/DTPMOD/TLSDESC), constructors run, and TLS works via
+  TPIDR_EL0. The named interpreter (`ld-linux`) is not executed and
+  no libc is shipped yet: a real glibc/musl binary still needs its
+  libraries present in ramfs and the syscall surface below them.
+  Shipping known-good libraries (GPL/LGPL-licensed, compatible with
+  our GPL-3.0) remains the pragmatic path; see Licensing. No symbol
+  versioning, lazy binding or dlopen yet.
 
 ### 3. Windows (modern)
 
@@ -253,7 +260,7 @@ useful and shippable.
 | # | Step | What it proves | Effort / risk |
 |---|------|----------------|---------------|
 | 1 | **Detection (M16, done)** — `file` in the shell: magic-byte identification of ELF/PE/deb/gzip/tar/`PBC1`/`.parsa`, arch and bitness reporting | The taxonomy; UI language for "what is this file" | Done. Low risk. |
-| 2 | **Linux ELF loader + minimal syscalls (M18, done for static aarch64)** — static ET_EXEC/ET_DYN ELF64 aarch64 loader (PT_LOAD perms, BSS, RELATIVE/RELR relocations, argc/argv/envp/auxv stack) + Linux syscall translation (`read`/`write`/`openat` on ramfs/`brk`/`mmap`/`munmap`/`mprotect`/`uname`/`fstat`/`exit_group`, unknown → `-ENOSYS` logged once) on the M10 EL0 process model; shell `run /hello.elf` | The whole profile mechanism end-to-end: loader → sandbox → syscall translation | Done (static, one process at a time, read-only ramfs). Remaining: dynamic linking (PT_INTERP + shipped libc), writable overlay filesystem, signals/threads/futex, x86_64 userspace parity. |
+| 2 | **Linux ELF loader + minimal syscalls (M18, done for static aarch64)** — static ET_EXEC/ET_DYN ELF64 aarch64 loader (PT_LOAD perms, BSS, RELATIVE/RELR relocations, argc/argv/envp/auxv stack) + Linux syscall translation (`read`/`write`/`openat` on ramfs/`brk`/`mmap`/`munmap`/`mprotect`/`uname`/`fstat`/`exit_group`, unknown → `-ENOSYS` logged once) on the M10 EL0 process model; shell `run /hello.elf` | The whole profile mechanism end-to-end: loader → sandbox → syscall translation | Done (static, one process at a time, read-only ramfs). Dynamic linking landed in milestone 25 (kernel as ld.so, see above); remaining: shipped libc, writable overlay filesystem, multiple processes (fork/execve/wait — today one Linux process at a time, those syscalls return -ENOSYS), signals/threads/futex, x86_64 userspace parity. |
 | 3 | **`.deb` unpack + dependencies** — parse `control.tar` (unpack done M19 gzip + M23 xz; dependencies still open), resolve deps against a shipped library set, install into the app overlay | Real-world Linux software, not just test binaries | Weeks–months. Risk is dependency hell, not parsing: version pinning and library coverage decide success. |
 | 4 | **PE loader + Win32 stubs** — load a simple `.exe`, resolve imports against stub DLLs, implement console-mode Win32 (`WriteConsole`, file I/O, registry reads) until a hello-world and then a small real utility run | The Windows profile exists; import-table-driven stub growth becomes measurable | Months. High risk of scope creep: Win32 is enormous. Discipline: implement only what target apps call, log every unimplemented call. |
 | 5 | **Win32 GUI growth + Legacy Win7 profile** — window/message loop mapping onto the ParsaOS GUI (M13), GDI basics, pinned runtime set, registry snapshot/rollback, codepage-1256 + legacy Persian fonts | A real legacy GUI app on screen, typing Persian, state restorable | Months–a year+. Highest risk in the document: GUI semantics, text rendering, and decades of undocumented quirks. This is where Wine's test suite and behavior notes earn their keep. |
@@ -294,10 +301,13 @@ This is not a from-scratch fantasy; the pieces it builds on exist:
 
 - **EL0 userspace + syscalls (M10) + Linux profile (M18):** per-process
   page tables, W^X, validated user pointers — and since M18 the Linux
-  profile is real on that substrate: a static aarch64 ELF loader plus
-  Linux syscall translation, selected per task by a profile flag. The
-  remaining Linux work is dynamic linking, a writable overlay fs, and
-  the long syscall tail (signals, threads, futex).
+  profile is real on that substrate: an aarch64 ELF loader (static
+  since M18, dynamically linked since M25 with the kernel as ld.so)
+  plus Linux syscall translation, selected per task by a profile
+  flag. The remaining Linux work is a shipped libc, a writable
+  overlay fs, multiple processes (fork/execve/wait need per-task
+  Linux state; today one process at a time), and the long syscall
+  tail (signals, threads, futex).
 - **ParsaLang + `PBC1` VM (M12/M15):** the Native profile, already running
   in-kernel; detection (M16) treats it as one format among equals, which
   is the point — native wins on merit, not by locking others out.

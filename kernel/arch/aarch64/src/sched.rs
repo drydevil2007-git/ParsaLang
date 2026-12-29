@@ -83,6 +83,7 @@ pub(crate) struct Task {
     pub(crate) sp_el0: u64,       // saved user stack pointer (m10; 0 for kernel)
     pub(crate) ttbr0: u64,        // page-table root for this task (m10)
     pub(crate) profile: u8,       // PROFILE_NATIVE / PROFILE_LINUX (m18)
+    pub(crate) tpidr_el0: u64,    // saved TPIDR_EL0 thread pointer (m25 TLS; 0 = none)
 }
 
 impl Task {
@@ -98,6 +99,7 @@ impl Task {
         sp_el0: 0,
         ttbr0: 0,
         profile: PROFILE_NATIVE,
+        tpidr_el0: 0,
     };
 }
 
@@ -127,7 +129,7 @@ extern "C" fn task_exit() -> ! {
 /// switch to it RESTOREs that frame and erets into the entry with
 /// sp = stack_top (16-byte aligned, as AAPCS requires).
 pub(crate) fn sched_spawn(name: &'static str, entry: fn() -> !, uart: &mut Uart) -> bool {
-    sched_spawn_inner(name, entry as usize as u64, 0b0101, 0, 0, 0, kernel_ttbr0(), PROFILE_NATIVE, uart)
+    sched_spawn_inner(name, entry as usize as u64, 0b0101, 0, 0, 0, kernel_ttbr0(), PROFILE_NATIVE, 0, uart)
 }
 
 /// Shared spawn path. Kernel workers enter at EL1h; user processes
@@ -147,6 +149,7 @@ pub(crate) fn sched_spawn_inner(
     sp_el0: u64,
     ttbr0: u64,
     profile: u8,
+    tpidr_el0: u64,
     uart: &mut Uart,
 ) -> bool {
     // Guard frame + stack frames, must come out contiguous.
@@ -200,6 +203,7 @@ pub(crate) fn sched_spawn_inner(
                     sp_el0,
                     ttbr0,
                     profile,
+                    tpidr_el0,
                 };
                 let _ = writeln!(
                     uart,
@@ -235,6 +239,7 @@ pub(crate) fn sched_init(uart: &mut Uart) {
             sp_el0: 0,
             ttbr0: kernel_ttbr0(),
             profile: PROFILE_NATIVE,
+            tpidr_el0: 0,
         };
         SCHED_CURRENT = 0;
     }
@@ -319,6 +324,11 @@ pub(crate) unsafe fn switch_el0_context(cur: usize, next: usize) {
     let tasks = &raw mut TASKS;
     (*tasks)[cur].sp_el0 = arch_asm::read_sp_el0();
     arch_asm::write_sp_el0((*tasks)[next].sp_el0);
+    // TPIDR_EL0 is EL0-visible thread state (m25 TLS): swap it with
+    // SP_EL0 so a Linux process keeps its thread pointer across
+    // preemption and never leaks it into another task.
+    (*tasks)[cur].tpidr_el0 = arch_asm::read_tpidr_el0();
+    arch_asm::write_tpidr_el0((*tasks)[next].tpidr_el0);
     if (*tasks)[next].ttbr0 != (*tasks)[cur].ttbr0 {
         arch_asm::switch_ttbr0((*tasks)[next].ttbr0);
     }

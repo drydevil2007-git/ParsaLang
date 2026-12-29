@@ -103,7 +103,7 @@ impl Ramfs {
         );
         self.put(
             "/readme",
-            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa run file uname uptime clear\nTry: run /hello.pbc   run /hello.elf   file /samples/app.exe\n"
+            "ParsaOS ramfs (memory-backed; 'sync' persists it to ParsaFS on virtio-blk).\nCommands: help ls cat write touch rm open windows sync parsa run file uname uptime clear\nTry: run /hello.pbc   run /hello.elf   run /hello-dyn.elf   file /samples/app.exe\n"
                 .as_bytes(),
         );
         self.put(
@@ -133,6 +133,23 @@ impl Ramfs {
         self.put(
             "/hello.elf",
             include_bytes!("../../../../apps/hello-linux/hello.elf"),
+        );
+        // Milestone 25: dynamically linked fixture chain
+        // (tools/build_hello_dyn.sh): /hello-dyn.elf needs
+        // libparsa.so (found in /lib), which needs
+        // libparsa-base.so (found in /usr/lib) — transitive
+        // DT_NEEDED resolved by the kernel dynamic linker.
+        self.put(
+            "/hello-dyn.elf",
+            include_bytes!("../../../../apps/hello-dyn/hello-dyn.elf"),
+        );
+        self.put(
+            "/lib/libparsa.so",
+            include_bytes!("../../../../apps/hello-dyn/libparsa.so"),
+        );
+        self.put(
+            "/usr/lib/libparsa-base.so",
+            include_bytes!("../../../../apps/hello-dyn/libparsa-base.so"),
         );
         // Milestone 19: crafted sample packages (tools/
         // build_sample_packages.py). The tarball intentionally

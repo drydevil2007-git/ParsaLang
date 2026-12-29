@@ -80,6 +80,7 @@ mod gui;
 mod vm;
 mod filetype;
 mod elf;
+mod dynlink;
 mod inflate;
 mod xz;
 mod pkg;

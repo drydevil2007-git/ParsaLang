@@ -188,7 +188,7 @@ def main():
     checks = [
         "mouse: virtio-tablet 'QEMU Virtio Tablet' at",
         "keyboard: virtio-input 'QEMU Virtio Keyboard' at",
-        "ramfs: 21 files seeded",
+        "ramfs: 24 files seeded",
         "gui: terminal window id=1 620x470, viewer id=2 550x420",
         "[mouse] move (900, 120)",
         "[mouse] click at (900, 120)",
@@ -199,7 +199,7 @@ def main():
         "[gui] focus terminal (id 1)",
         "[shell] parsa> help",
         "[shell] ParsaOS shell commands:",
-        "[shell] bad.tar.zst  hello-parsa-xz.deb  hello-parsa-zst.deb  hello-parsa.deb  hello-tar.tar.gz  hello-tar.tar.xz  hello-tar.tar.zst  hello.elf  hello.parsa  hello.pbc  notes/  readme  samples/  var/  welcome.txt",
+        "[shell] bad.tar.zst  hello-dyn.elf  hello-parsa-xz.deb  hello-parsa-zst.deb  hello-parsa.deb  hello-tar.tar.gz  hello-tar.tar.xz  hello-tar.tar.zst  hello.elf  hello.parsa  hello.pbc  lib/  notes/  readme  samples/  usr/  var/  welcome.txt",
         "[shell] parsa> cat /notes/fa.txt",
         "[shell] سلام دنیا! این یک فایل فارسی است.",
         "[layout: FA]",

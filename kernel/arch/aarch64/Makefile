@@ -93,6 +93,13 @@ test-file: build
 test-elf: build
 	python3 elf_test.py
 
+# Milestone 25: dynamic linking via shell: `run /hello-dyn.elf`
+# loads PT_INTERP program + libparsa.so (/lib) + libparsa-base.so
+# (/usr/lib, transitive) with the kernel as ld.so; assert serial
+# evidence and save docs/screenshot-m25.png
+test-dyn: build
+	python3 dyn_test.py
+
 # Milestone 19: deb/tar.gz install via shell (traversal + symlink refused)
 test-pkg: build
 	python3 pkg_test.py

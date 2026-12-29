@@ -256,6 +256,7 @@ pub(crate) fn user_spawn(pid: u64, mode: u64, name: &'static str, uart: &mut Uar
         USER_STACK_TOP as u64,
         l1 as u64,
         PROFILE_NATIVE,
+        0, // no TLS thread pointer for native processes
         uart,
     )
 }

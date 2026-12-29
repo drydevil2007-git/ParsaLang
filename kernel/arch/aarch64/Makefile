@@ -132,6 +132,15 @@ test-m28: build
 test-m28-host:
 	sh ../../../tools/test_m28_host.sh
 
+# Milestone 29: virtio-snd tone playback + PCIe xHCI USB HID keyboard
+# (drives the shell over USB and checks the WAV output)
+test-m29: build
+	python3 m29_test.py
+
+# Host tests for M29 modules (audio tone synthesis + USB HID reports)
+test-m29-host:
+	sh ../../../tools/test_m29_host.sh
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

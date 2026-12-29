@@ -25,6 +25,9 @@ You need, on a Linux host:
 - QEMU: `qemu-system-aarch64` and `qemu-system-x86_64`
   (Debian/Ubuntu: `sudo apt install qemu-system-arm qemu-system-x86`)
 - `make` and `python3` (the QEMU test drivers are Python scripts)
+- for the x86_64 bare-metal ISO target only: `grub-pc-bin`, `grub-common`,
+  `xorriso` and `mtools` (Debian/Ubuntu: `sudo apt install grub-pc-bin
+  grub-common xorriso mtools`)
 
 ARM64 (the full desktop: shell, GUI, packages, Linux ELF profile):
 
@@ -42,6 +45,8 @@ x86_64 (desktop + PE loader stub):
 make -C kernel/arch/x86_64 build
 make -C kernel/arch/x86_64 test          # boot in QEMU, checks serial hello + timer ticks
 make -C kernel/arch/x86_64 test-desktop  # drive the desktop, asserts + screenshot
+make -C kernel/arch/x86_64 test-bios     # bare-metal MBR/stage2 disk image boot (multiboot framebuffer)
+make -C kernel/arch/x86_64 test-iso      # GRUB multiboot ISO boot (needs grub-mkrescue/xorriso)
 make -C kernel/arch/x86_64 run           # interactive boot, serial on stdio
 ```
 
@@ -59,8 +64,9 @@ make -C kernel/arch/aarch64 test-lang   # same tests + compile-and-run the sampl
 
 More aarch64 test targets exist (`test-keyboard`, `test-mouse`,
 `test-shell`, `test-blk`, `test-parsa`, `test-file`, `test-elf`,
-`test-pkg`, `test-settings`, `test-dyn`, `test-m27`, `test-m28`, plus
-host-side `test-pkg-host`, `test-m27-host`, `test-m28-host`); each QEMU
+`test-pkg`, `test-settings`, `test-dyn`, `test-m27`, `test-m28`,
+`test-m29`, plus host-side `test-pkg-host`, `test-m27-host`,
+`test-m28-host`, `test-m29-host`); each QEMU
 target boots the kernel, drives the system, and fails loudly if its
 serial evidence is missing.
 
@@ -136,10 +142,12 @@ as the script's first argument to write it somewhere else.
 
 - [x] Network and browser (Milestone 28): a polled virtio-net-mmio driver (`net.rs`, modern v2 + legacy v1 transports, RX/TX virtqueues with 16 buffers each, MAC from config space, no interrupts — bounded `cntvct_el0` deadlines because the shell runs with IRQs masked) and a small IPv4 stack on top: static 10.0.2.15/24 configuration (gateway 10.0.2.2, DNS 10.0.2.3 — QEMU user-net defaults), ARP cache + request/reply resolution, ICMP echo request/reply, UDP, a DNS A-record resolver, and a single-connection TCP client (active open, in-order receive with overlap trimming and duplicate-ACK handling, graceful FIN close) carrying HTTP/1.0 GET with Content-Length/chunked decoding. Protocol encode/decode lives in `netstack.rs` (checksums, Ethernet/ARP/IPv4/ICMP/UDP/DNS/TCP/HTTP/URL). The browser app (`browser.rs`) parses an HTML subset (title, h1-h3, paragraphs/divs, ul/li, pre/code, inline links with href, hr, entities, script/style/comment skipping) into styled blocks and wraps them into screen lines by the shaped Persian glyph metrics, rendered in a new draggable `Browser` window (`gui.rs`) with heading/body/code/link styles, URL + line-position status bar, scrollbar thumb, mouse-wheel scrolling (REL_WHEEL) and shell `scroll <n>`; shell commands `ifconfig`/`ip`, `ping <ip|host>`, `wget <url> [out]`, `browse <url>`, `scroll <n>`. Host tests `make test-m28-host` (17 tests: RFC 1071 checksum vector, Ethernet/ARP/IPv4/ICMP/UDP/TCP round-trips + checksum verification, DNS query + compressed CNAME/A answer parsing, URL/IPv4 literals, HTTP Content-Length/chunked/404 parsing, HTML parser + wrapper + scroll state); QEMU `make test-m28` boots with `-netdev user,id=n0 -device virtio-net-device,netdev=n0` against a host HTTP server: `ifconfig`, `ping 10.0.2.2` (3/3 replies), `wget http://10.0.2.2:18080/data.txt` (HTTP 200 OK, 3040 bytes saved to ramfs and `cat`-verified), `browse http://10.0.2.2:18080/` (HTTP 200, 1985 bytes, 20 blocks, 49 lines, Persian RTL heading + English body rendered in the browser window) and `scroll 12` (screenshot `docs/screenshot-m28.png`). Honest limits: static IPv4 configuration (no DHCP), single TCP connection at a time, no retransmission timer or out-of-order reassembly (slirp delivers in order; gaps get duplicate ACKs), no IPv6, no TLS/HTTPS, no JavaScript/CSS layout, and DNS/HTTP only through the configured resolver/gateway.
 
+- [x] Real hardware (Milestone 29): three paths towards real machines. Sound: a polled virtio-snd-mmio driver (`sound.rs`, modern v2 + legacy v1, control queue 0 for PCM_INFO/SET_PARAMS/PREPARE/START/STOP/RELEASE and tx queue 2 for playback with bounded `cntvct_el0` deadlines) and a pure integer tone synthesizer (`audio.rs`: 64-entry sine table, 32-bit phase accumulator, 10 ms fade, stereo S16LE 44.1 kHz); shell `sound` and `beep [freq] [ms]`. USB: PCIe ECAM enumeration (`0x40_1000_0000`, class 0C:03:30, BAR sizing + assignment into the PCIe MMIO window), an xHCI controller driver (`usb.rs`: reset, DCBAA/command/event rings + ERST, port reset, Enable Slot, Address Device, GET_DESCRIPTOR, SET_CONFIGURATION, HID SET_PROTOCOL(boot), Configure Endpoint for the interrupt-IN endpoint, polled transfer events) and boot-protocol report decoding (`usbhid.rs`), with `usb::poll()` in the idle loop pushing decoded keys into the same key ring as the virtio keyboard; shell `usb`. Boot on a PC: the x86_64 kernel now takes its framebuffer from multiboot1 — `tools/build_boot_image.py` assembles a self-contained MBR + stage2 loader (keystone, no build-time dependency) that loads the ELF at LBA 32, enters protected mode, sets a 1280x720x32 VBE mode through INT 10h and builds the multiboot info; `desktop.rs` uses the multiboot framebuffer first and falls back to Bochs VBE — and `tools/make_iso.sh` wraps the same kernel in a GRUB multiboot ISO (`gfxpayload=1280x720x32,...`). Host tests `make test-m29-host` (6 tests: tone length/fade/stereo, frequency/amplitude, chunked rendering, boot report parsing, press edges, usage mapping); QEMU `make test-m29` boots with `virtio-sound-device` on a WAV audiodev and `qemu-xhci` + `usb-kbd` (no virtio keyboard): `sound`, `beep 440 500` (22050 frames, 88200 bytes, 22 chunks; the host checks the WAV is 44.1 kHz stereo S16 with peak 12000 and 261 zero crossings ≈ 440 Hz), `usb` (slot 1, port 5, HID keyboard EP0x81 IN) and `echo usb-ok` typed over the USB keyboard (screenshot `docs/screenshot-m29.png`); `make -C kernel/arch/x86_64 test-bios` boots the raw disk image under QEMU/SeaBIOS and verifies the multiboot framebuffer 1280x720x32, desktop, PE apps and PS/2 input (screenshot `docs/screenshot-m29-bios.png`), while `test-iso` boots the GRUB ISO (`docs/screenshot-m29-iso.png`). Honest limits: sound and USB are polled (no interrupts, no hotplug, a single HID boot keyboard, no hubs/mice/mass storage) and verified against QEMU's virtio-snd WAV backend and qemu-xhci rather than physical hardware; the PC boot path is BIOS/MBR + GRUB multiboot with VBE graphics (no UEFI, no SMP, no disk/USB drivers, real hardware untested).
+
 ## Layout
 
-- `kernel/arch/aarch64/` — ARM64 kernel (working, QEMU-tested); `src/main.rs` is boot + module wiring, subsystems live in `src/{arch_asm,blk,browser,db,dongle,dynlink,elf,exceptions,fb,filetype,font_fa,gic_timer,gui,handlers,heap,inflate,input,mmu,net,netstack,pkg,print,ramfs,rsa,sched,sha256,shell,uart,user,vm,xz}.rs`, glyph atlas chunks in `src/font_fa/` (each file <55KB)
-- `kernel/arch/x86_64/` — x86_64 kernel (working, QEMU-tested): `src/main.rs` is multiboot/PVH -> long mode boot, serial, IDT+PIT; `src/desktop.rs` is the Bochs VBE desktop + PS/2 keyboard + Win32 window manager (milestones 20/26); `src/usermode.rs` is the ring-3 address space, GDT/TSS, syscall entry and fault handling (milestone 26); `src/pe.rs` is the PE32+ exe/DLL loader + Win32 syscall surface (milestones 22/26)
+- `kernel/arch/aarch64/` — ARM64 kernel (working, QEMU-tested); `src/main.rs` is boot + module wiring, subsystems live in `src/{arch_asm,audio,blk,browser,db,dongle,dynlink,elf,exceptions,fb,filetype,font_fa,gic_timer,gui,handlers,heap,inflate,input,mmu,net,netstack,pkg,print,ramfs,rsa,sched,sha256,shell,sound,uart,usb,usbhid,user,vm,xz}.rs`, glyph atlas chunks in `src/font_fa/` (each file <55KB)
+- `kernel/arch/x86_64/` — x86_64 kernel (working, QEMU-tested): `src/main.rs` is multiboot/PVH -> long mode boot, serial, IDT+PIT, and the multiboot framebuffer handoff (milestone 29); `src/desktop.rs` is the VBE/multiboot framebuffer desktop + PS/2 keyboard + Win32 window manager (milestones 20/26/29); `bios_test.py` boots the BIOS disk image or GRUB ISO; `src/usermode.rs` is the ring-3 address space, GDT/TSS, syscall entry and fault handling (milestone 26); `src/pe.rs` is the PE32+ exe/DLL loader + Win32 syscall surface (milestones 22/26)
 - `kernel/text/` — RTL shaping/bidi (GPL, derived from justOS; `cargo test` there)
 - `kernel/input/` — keyboard layout data (Persian ISIRI 9147)
 - `lang/` — the application programming language: design in `lang/DESIGN.md`, M12 prototype interpreter + M15 `parsac` PBC1 compiler/reference VM + examples in `lang/README.md` / `lang/examples/`

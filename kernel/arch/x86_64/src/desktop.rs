@@ -12,6 +12,16 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub(crate) const W: usize = 1280;
 pub(crate) const H: usize = 720;
 static FB: AtomicUsize = AtomicUsize::new(0);
+static PITCH: AtomicUsize = AtomicUsize::new(W * 4);
+
+/// Framebuffer handed over by the multiboot loader (real-PC boot).
+#[derive(Clone, Copy)]
+pub(crate) struct BootFb {
+    pub addr: usize,
+    pub pitch: usize,
+    pub width: usize,
+    pub height: usize,
+}
 static FA: AtomicBool = AtomicBool::new(false);
 static mut LINE: [u8; 96] = [0; 96];
 static mut LINE_LEN: usize = 0;
@@ -312,14 +322,14 @@ fn vbe_read(index: u16) -> u16 {
 fn pixel(x: usize, y: usize, rgb: u32) {
     let fb = FB.load(Ordering::Relaxed);
     if fb != 0 && x < W && y < H {
-        unsafe { *((fb + (y * W + x) * 4) as *mut u32) = rgb };
+        unsafe { *((fb + y * PITCH.load(Ordering::Relaxed) + x * 4) as *mut u32) = rgb };
     }
 }
 fn blend(x: usize, y: usize, rgb: u32, alpha: u32) {
     let fb = FB.load(Ordering::Relaxed);
     if fb == 0 || x >= W || y >= H { return; }
     unsafe {
-        let p = (fb + (y * W + x) * 4) as *mut u32;
+        let p = (fb + y * PITCH.load(Ordering::Relaxed) + x * 4) as *mut u32;
         let bg = *p;
         let mix = |s: u32, d: u32| (s * alpha + d * (255 - alpha)) / 255;
         *p = (mix(rgb >> 16 & 255, bg >> 16 & 255) << 16)
@@ -409,7 +419,7 @@ fn draw_desktop() {
     circle(36 + 760 - 58, 82, 12, 0xFFD60A);
     rect(48, 106, 736, 440, 0x000000, 96);
     text(64, 122, 2, 0xCCCCCC, "ParsaOS desktop on x86-64 - M20");
-    text(64, 150, 2, 0xCCCCCC, "Bochs VBE 1280x720 + PS/2 keyboard");
+    text(64, 150, 2, 0xCCCCCC, "VBE framebuffer 1280x720 + PS/2 keyboard");
     text(64, 178, 2, 0xCCCCCC, "Type something and press Enter.");
     draw_line();
     draw_windows();
@@ -473,7 +483,17 @@ impl core::ops::Deref for LineBuf {
 }
 impl LineBuf { fn clear(&mut self) { self.len = 0; } }
 
-pub(crate) fn init() {
+pub(crate) fn init(boot_fb: Option<BootFb>) {
+    if let Some(fb) = boot_fb {
+        FB.store(fb.addr, Ordering::Relaxed);
+        PITCH.store(fb.pitch, Ordering::Relaxed);
+        draw_desktop();
+        kprintln!(
+            "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer {:#x} pitch {}, {}x{}, PS/2 keyboard)",
+            fb.addr, fb.pitch, fb.width, fb.height
+        );
+        return;
+    }
     // Find VGA device (class 0x03) and its BAR0 (LFB).
     let mut lfb = 0u32;
     for dev in 0..32 {
@@ -499,6 +519,7 @@ pub(crate) fn init() {
     vbe_write(6, W as u16);     // VIRT_WIDTH
     vbe_write(4, 0x41);         // enable + LFB
     FB.store(lfb as usize, Ordering::Relaxed);
+    PITCH.store(W * 4, Ordering::Relaxed);
     draw_desktop();
     kprintln!("[desktop] x86_64 glass desktop ready 1280x720 (PS/2 keyboard, Alt+Shift EN/FA)");
 }

@@ -131,6 +131,9 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  wget <url> [out] HTTP GET into ramfs",
                 "  browse <url>     fetch a page and open the browser",
                 "  scroll <n>       scroll the browser page by n lines",
+                "  sound            show the virtio-snd device",
+                "  beep [freq] [ms] play a sine tone (default 440 Hz, 500 ms)",
+                "  usb              show the xHCI USB keyboard",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -292,6 +295,9 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "wget" => wget_command(rest),
         "browse" => browse_command(rest),
         "scroll" => scroll_command(rest),
+        "sound" => shell_out(&format!("[sound] {}", crate::sound::summary())),
+        "beep" => beep_command(rest),
+        "usb" => shell_out(&format!("[usb] {}", crate::usb::summary())),
         "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
         "uptime" | "tick" => shell_out(&format!(
             "up {}s (sched ticks {}, switches {}, keys dropped {})",
@@ -872,6 +878,36 @@ fn scroll_command(rest: &str) {
             crate::gui::mark_dirty();
         }
         None => shell_out("[browser] no page loaded"),
+    }
+}
+
+/// Milestone 29: `beep [freq] [ms]` — play a sine tone through virtio-snd.
+fn beep_command(rest: &str) {
+    let mut parts = rest.split_whitespace();
+    let freq: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(440);
+    let ms: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(500);
+    if freq < 20 || freq > 12000 {
+        shell_out("beep: frequency must be 20..12000 Hz");
+        return;
+    }
+    if ms == 0 || ms > 5000 {
+        shell_out("beep: duration must be 1..5000 ms");
+        return;
+    }
+    kprintln!("[sound] beep {} Hz {} ms", freq, ms);
+    match crate::sound::play_tone(freq, ms) {
+        Ok(st) => {
+            let line = format!(
+                "[sound] played {} frames ({} bytes, {} Hz, stereo S16 44100 Hz, {} chunks, {} ms)",
+                st.frames, st.bytes, st.freq_hz, st.chunks, st.duration_ms
+            );
+            kprintln!("{}", line);
+            shell_out(&line);
+        }
+        Err(e) => {
+            kprintln!("[sound] beep failed: {}", e);
+            shell_out(&format!("beep: {}", e));
+        }
     }
 }
 

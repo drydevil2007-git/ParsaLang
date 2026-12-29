@@ -93,6 +93,12 @@ mod dongle;
 mod netstack;
 mod net;
 mod browser;
+#[allow(dead_code)] // tone synthesis exercised by host tests
+mod audio;
+mod sound;
+#[allow(dead_code)] // HID decoding exercised by host tests
+mod usbhid;
+mod usb;
 mod shell;
 mod handlers;
 mod arch_asm;
@@ -211,6 +217,10 @@ pub extern "C" fn kernel_main() -> ! {
     blk::init(&mut uart);
     // Milestone 28: polled virtio-net (QEMU user networking).
     net::init(&mut uart);
+    // Milestone 29: polled virtio-snd (QEMU virtio-sound-device) and
+    // PCIe xHCI USB HID keyboard (QEMU qemu-xhci + usb-kbd).
+    sound::init(&mut uart);
+    usb::init(&mut uart);
     ramfs::ramfs_init(&mut uart);
     shell_init_state();
     shell::db_load();
@@ -257,6 +267,8 @@ pub extern "C" fn kernel_main() -> ! {
         let daif = unsafe { arch_asm::irq_mask_save() };
         input_poll(false);
         input_poll(true);
+        // Milestone 29: poll the xHCI event ring for USB keyboard reports.
+        usb::poll();
         unsafe { arch_asm::irq_restore(daif) };
         // Repaint the desktop if tick/mouse/shell marked it dirty.
         gui::render_if_dirty();

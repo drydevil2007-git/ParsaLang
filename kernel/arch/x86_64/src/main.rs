@@ -29,9 +29,23 @@ global_asm!(
     .long _start
     .section .multiboot, "a"
     .align 4
+    // Multiboot1 header: request memory info + a 1280x720x32 linear
+    // framebuffer so GRUB (ISO) and other multiboot loaders set a
+    // real graphics mode for bare-metal PCs.
     .long 0x1BADB002
-    .long 0x0
-    .long -(0x1BADB002)
+    .long 0x00000006
+    .long -(0x1BADB002 + 0x00000006)
+    .long 0
+    .long 1280
+    .long 720
+    .long 32
+
+    .section .data
+    .align 8
+boot_mbi:
+    .quad 0
+boot_magic:
+    .quad 0
 
     .section .bss
     .align 4096
@@ -58,6 +72,8 @@ gdt64_ptr:
     .code32
     .global _start
 _start:
+    mov [boot_mbi], ebx
+    mov [boot_magic], eax
     mov esp, offset stack_top
     // PML4[0] -> PDPT, PDPT[0] -> PD, PD[i] = i*2MiB | present|write|huge
     mov eax, offset pdpt
@@ -107,6 +123,8 @@ long_mode:
     mov es, ax
     mov ss, ax
     mov rsp, offset stack_top
+    mov edi, dword ptr [boot_mbi]
+    mov esi, dword ptr [boot_magic]
     call kernel_main
 2:  hlt
     jmp 2b
@@ -222,8 +240,54 @@ timer_stub:
     iretq
 "#);
 
+/// Framebuffer reported by the multiboot loader (GRUB or the
+/// ParsaOS BIOS boot image), when it set a linear graphics mode.
+fn read_multiboot_fb(mbi: u64, magic: u64) -> Option<desktop::BootFb> {
+    if magic != 0x2BAD_B002 || mbi == 0 {
+        return None;
+    }
+    unsafe {
+        let base = mbi as *const u8;
+        let flags = core::ptr::read_unaligned(base as *const u32);
+        if flags & 0x200 != 0 {
+            let name_ptr = core::ptr::read_unaligned(base.add(64) as *const u32) as *const u8;
+            let mut name = [0u8; 64];
+            let mut n = 0usize;
+            while n < 63 {
+                let b = core::ptr::read_volatile(name_ptr.add(n));
+                if b == 0 {
+                    break;
+                }
+                name[n] = b;
+                n += 1;
+            }
+            if let Ok(s) = core::str::from_utf8(&name[..n]) {
+                kprintln!("  boot: multiboot loader \"{}\"", s);
+            }
+        }
+        if flags & 0x1000 == 0 {
+            kprintln!("  boot: multiboot magic {:#x}, no framebuffer info (flags {:#x})", magic, flags);
+            return None;
+        }
+        let addr = core::ptr::read_unaligned(base.add(88) as *const u64) as usize;
+        let pitch = core::ptr::read_unaligned(base.add(96) as *const u32) as usize;
+        let width = core::ptr::read_unaligned(base.add(100) as *const u32) as usize;
+        let height = core::ptr::read_unaligned(base.add(104) as *const u32) as usize;
+        let bpp = core::ptr::read_volatile(base.add(108));
+        let fb_type = core::ptr::read_volatile(base.add(109));
+        kprintln!(
+            "  boot: multiboot framebuffer {}x{}x{} at {:#x} pitch {} type {}",
+            width, height, bpp, addr, pitch, fb_type
+        );
+        if fb_type != 1 || bpp != 32 || addr == 0 || width < desktop::W || height < desktop::H || pitch < width * 4 {
+            return None;
+        }
+        Some(desktop::BootFb { addr, pitch, width, height })
+    }
+}
+
 #[no_mangle]
-pub extern "C" fn kernel_main() -> ! {
+pub extern "C" fn kernel_main(mbi: u64, magic: u64) -> ! {
     unsafe {
         // COM1 init 38400 8n1
         outb(COM1 + 1, 0x00);
@@ -235,7 +299,8 @@ pub extern "C" fn kernel_main() -> ! {
         outb(COM1 + 4, 0x0B);
     }
     kprintln!("ParsaOS x86_64: hello from x86_64");
-    kprintln!("  milestone 26: multiboot -> long mode, ring-3 PE/DLL + Win32 windows");
+    kprintln!("  milestone 29: bare-metal multiboot boot (BIOS image / GRUB ISO) + desktop");
+    let boot_fb = read_multiboot_fb(mbi, magic);
 
     usermode::init();
     unsafe {
@@ -270,7 +335,7 @@ pub extern "C" fn kernel_main() -> ! {
         asm!("sti");
     }
     kprintln!("  IDT + PIC + PIT 100Hz up, waiting for ticks (hlt)");
-    desktop::init();
+    desktop::init(boot_fb);
     pe::run_all();
     loop {
         unsafe { asm!("hlt") };

@@ -81,6 +81,10 @@ pub(crate) fn mmu_init() {
         let l3 = &raw mut L3_TABLE.0;
         (*l1)[0] = block_desc(0x0000_0000, ATTR_DEVICE, true);
         (*l1)[1] = block_desc(0x4000_0000, ATTR_NORMAL, false);
+        // Milestone 29: QEMU virt's PCIe ECAM window sits at
+        // 0x40_1000_0000 (L1 index 256); map its 1 GiB block as Device
+        // so the xHCI driver can scan PCIe config space.
+        (*l1)[256] = block_desc(0x40_0000_0000, ATTR_DEVICE, true);
         (*l1)[TEST_VA >> 30] = table_desc(l2 as u64);
         (*l2)[0] = table_desc(l3 as u64);
         // L3[0] filled in later by map_test_page(), once a frame is allocated.

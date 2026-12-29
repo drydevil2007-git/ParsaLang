@@ -1,47 +1,81 @@
-//! Milestone 18: Linux ELF loader + syscall translation — the first
-//! real compatibility profile (docs/COMPAT.md roadmap step 2).
+//! Linux ELF loader + dynamic linker + syscall translation — the
+//! Linux compatibility profile (docs/COMPAT.md roadmap step 2;
+//! static loader milestone 18, dynamic linking milestone 25).
 //!
-//! Loader: static ELF64 little-endian aarch64, ET_EXEC or ET_DYN
-//! (PIE / static-pie). Program headers are parsed, each PT_LOAD is
-//! mapped into a fresh EL0 address space (user.rs page-table
-//! primitives) with per-segment permissions — RX code, RO data,
-//! RW data/BSS (zero-filled tail), W^X always enforced — and
-//! R_AARCH64_RELATIVE relocations from PT_DYNAMIC are applied, so a
-//! real `clang -static-pie` / musl static-pie binary self-relocates
-//! correctly. PT_INTERP (dynamic linking against ld-linux/glibc) is
-//! rejected with an honest error: that needs a shipped library set,
-//! a later milestone. ET_EXEC segments must live at/above
-//! USER_BASE (0x8000_0000): below that is the kernel identity map
-//! (MMIO + RAM blocks, AP=00), so a classic 0x400000-linked ET_EXEC
-//! cannot be mapped without unmapping the kernel from the process;
-//! ET_DYN is loaded at bias USER_BASE instead.
+//! Loader: ELF64 little-endian aarch64, ET_EXEC or ET_DYN
+//! (PIE / static-pie / shared library). Program headers are parsed,
+//! each PT_LOAD is mapped into a fresh EL0 address space (user.rs
+//! page-table primitives) with per-segment permissions — RX code,
+//! RO data, RW data/BSS (zero-filled tail), W^X always enforced.
+//! ET_EXEC segments must live at/above USER_BASE (0x8000_0000):
+//! below that is the kernel identity map (MMIO + RAM blocks,
+//! AP=00), so a classic 0x400000-linked ET_EXEC cannot be mapped
+//! without unmapping the kernel from the process; ET_DYN is loaded
+//! at a bias instead (main program at USER_BASE, libraries in the
+//! library region below).
+//!
+//! Dynamic linking (m25): the kernel acts as the dynamic linker —
+//! there is no shipped ld-linux/musl/glibc interpreter, and the
+//! PT_INTERP path is recorded but not executed. DT_NEEDED libraries
+//! are found in ramfs (DT_RUNPATH/DT_RPATH with $ORIGIN, then the
+//! program's directory, /lib, /usr/lib and the aarch64-linux-gnu
+//! multiarch dirs), loaded transitively (breadth-first, deduplicated
+//! by SONAME), each at its own bias. PT_DYNAMIC is parsed
+//! (DT_SYMTAB/STRTAB, DT_HASH/DT_GNU_HASH for the symbol count,
+//! DT_RELA + DT_JMPREL, DT_RELR), symbols resolve across the whole
+//! loaded set in load order (main program first, so interposition
+//! works), and relocations are applied eagerly (BIND_NOW semantics,
+//! no lazy PLT): R_AARCH64_RELATIVE, ABS64, GLOB_DAT, JUMP_SLOT,
+//! COPY, IRELATIVE and the TLS family TPREL64 / DTPREL64 /
+//! DTPMOD64 / TLSDESC. PT_GNU_RELRO pages become read-only after
+//! relocation. Constructors (DT_INIT / DT_INIT_ARRAY, plus the main
+//! program's DT_PREINIT_ARRAY) and IFUNC resolvers run from a small
+//! generated EL0 trampoline before the entry point; x0 at entry is
+//! a no-op rtld_fini stub, as glibc's _start expects. A synthetic
+//! __tls_get_addr and TLSDESC resolver live in a generated stub
+//! page (AT_BASE points at it: it is our "interpreter"). What this
+//! is not: a real ld.so — no symbol versioning checks, no lazy
+//! binding, no dlopen, no TLS surplus for dlopen'd modules, no
+//! audit/debug (r_debug) protocol beyond a zeroed DT_DEBUG slot,
+//! and a program that needs libc still needs a libc shipped in
+//! ramfs for its DT_NEEDED to resolve against.
+//!
+//! TLS: AArch64 variant I. TPIDR_EL0 (per-task, saved/restored by
+//! the scheduler) points at a 16-byte TCB (first word = TP itself),
+//! followed by each object's PT_TLS block in load order, aligned
+//! per PT_TLS. That matches the local-exec offsets the linker
+//! bakes into the main program (first TLS variable at TP+16).
 //!
 //! Address-space layout for a Linux process:
-//!   0x8000_0000.. image (PT_LOADs), then the brk heap (<=16 MiB)
+//!   0x8000_0000.. main image (PT_LOADs), then the brk heap (<=16 MiB)
+//!   0x9000_0000.. shared libraries, TLS block, loader stub/trampoline
 //!   0xA000_0000.. anonymous mmap arena (bump allocator)
 //!   0xB000_0000   stack top, 16 pages down, guard hole below
 //! The initial stack carries argc/argv/envp/auxv exactly as Linux
-//! lays it out (AT_PHDR/AT_PHENT/AT_PHNUM/AT_PAGESZ/AT_ENTRY/
-//! AT_RANDOM/AT_EXECFN/...), so a libc _start would be at home.
+//! lays it out (AT_PHDR/AT_PHENT/AT_PHNUM/AT_PAGESZ/AT_BASE/
+//! AT_ENTRY/AT_RANDOM/AT_EXECFN/...), so a libc _start would be
+//! at home.
 //!
 //! Syscalls: svc with the Linux aarch64 number in x8, dispatched
 //! here when the current task's profile is PROFILE_LINUX (sched.rs).
 //! Implemented: read/write (stdout/stderr -> UART + terminal buffer,
 //! stdin EOF, ramfs files via openat), openat (read-only ramfs),
-//! close, fstat, lseek, ioctl (-ENOTTY), brk, mmap/munmap/mprotect
-//! (anonymous, W^X), uname, getpid/getuid/..., sched_yield,
-//! clock_gettime, getrandom, set_tid_address, rt_sigaction/
-//! rt_sigprocmask (accepted, no signals yet), prlimit64, getcwd,
-//! readv/writev, exit/exit_group. Anything else returns -ENOSYS and
-//! is logged once per number, so the next syscall to implement is
-//! always visible in the serial log.
+//! close, fstat, lseek, ioctl(-ENOTTY), brk, mmap/munmap/mprotect
+//! (anonymous, W^X), madvise (no-op), uname, getpid/gettid/getuid/...,
+//! sched_yield, clock_gettime, getrandom, set_tid_address,
+//! rt_sigaction/rt_sigprocmask (accepted, no signals yet),
+//! prlimit64, getcwd, readv/writev, exit/exit_group. Anything else
+//! (fork/clone/execve/wait4 included) returns -ENOSYS and is logged
+//! once per number, so the next syscall to implement is always
+//! visible in the serial log.
 //!
 //! One Linux process at a time: the shell `run` command spawns it
 //! and waits (draining its output into the terminal), so the
 //! process state is a single global. That keeps fd/brk/mmap state
-//! simple; concurrent Linux processes need per-task state, later.
-//! All entry points run with IRQs masked (svc/fault context, or the
-//! shell's masked batch), the kernel-wide serialization protocol.
+//! simple; concurrent Linux processes (and therefore fork/wait)
+//! need per-task state, a later milestone. All entry points run
+//! with IRQs masked (svc/fault context, or the shell's masked
+//! batch), the kernel-wide serialization protocol.
 
 use crate::*;
 
@@ -49,12 +83,21 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::dynlink::{
+    apply_relocations, base_of, collect_init_array, dir_of, find_library, load_imm64,
+    parse_object, ElfObject,
+};
+
 pub(crate) const LINUX_STACK_TOP: u64 = 0xb000_0000;
 pub(crate) const LINUX_STACK_PAGES: u64 = 16; // 64 KiB
 pub(crate) const LINUX_MMAP_BASE: u64 = 0xa000_0000;
 pub(crate) const LINUX_MMAP_LIMIT: u64 = 0xa800_0000; // 128 MiB arena
+pub(crate) const LINUX_LIB_BASE: u64 = 0x9000_0000;
+pub(crate) const LINUX_LIB_LIMIT: u64 = 0x9800_0000; // 128 MiB: libs+TLS+stubs
 pub(crate) const LINUX_BRK_MAX: u64 = 16 * 1024 * 1024;
 pub(crate) const LINUX_OUTPUT_CAP: usize = 256 * 1024;
+const MAX_OBJECTS: usize = 32; // main program + shared libraries
+const TLS_TCB_SIZE: u64 = 16; // AArch64 variant I: TCB before TLS blocks
 
 // Linux errno values (returned negated, as Linux does).
 const EPERM: i64 = -1;
@@ -103,22 +146,22 @@ fn proc() -> Option<&'static mut LinuxProc> {
     unsafe { (*(&raw mut LINUX)).as_mut() }
 }
 
-fn align_down(v: u64, a: u64) -> u64 {
+pub(crate) fn align_down(v: u64, a: u64) -> u64 {
     v & !(a - 1)
 }
-fn align_up(v: u64, a: u64) -> u64 {
+pub(crate) fn align_up(v: u64, a: u64) -> u64 {
     (v + a - 1) & !(a - 1)
 }
 
-fn rd16(b: &[u8], off: usize) -> Option<u16> {
+pub(crate) fn rd16(b: &[u8], off: usize) -> Option<u16> {
     b.get(off..off + 2)
         .map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
-fn rd32(b: &[u8], off: usize) -> Option<u32> {
+pub(crate) fn rd32(b: &[u8], off: usize) -> Option<u32> {
     b.get(off..off + 4)
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
-fn rd64(b: &[u8], off: usize) -> Option<u64> {
+pub(crate) fn rd64(b: &[u8], off: usize) -> Option<u64> {
     b.get(off..off + 8).map(|s| {
         u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
     })
@@ -126,7 +169,7 @@ fn rd64(b: &[u8], off: usize) -> Option<u64> {
 
 /// Write bytes into an address space that is not current (loader
 /// filling segments/stack/relocations), via frame identity PAs.
-fn write_as(l1: usize, va: u64, bytes: &[u8]) -> bool {
+pub(crate) fn write_as(l1: usize, va: u64, bytes: &[u8]) -> bool {
     let mut done = 0usize;
     while done < bytes.len() {
         let cur = va + done as u64;
@@ -148,18 +191,36 @@ fn write_as(l1: usize, va: u64, bytes: &[u8]) -> bool {
     true
 }
 
-struct Segment {
-    offset: u64,
-    vaddr: u64,
-    filesz: u64,
-    memsz: u64,
-    flags: u32, // PF_R=4 PF_W=2 PF_X=1
+/// Read bytes back out of a not-current address space (COPY
+/// relocations, relocated .init_array entries).
+pub(crate) fn read_as(l1: usize, va: u64, buf: &mut [u8]) -> bool {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let cur = va + done as u64;
+        let page = match user_translate(l1 as u64, cur) {
+            Some(p) => p,
+            None => return false,
+        };
+        let off = (cur as usize) & (PAGE_SIZE - 1);
+        let n = core::cmp::min(PAGE_SIZE - off, buf.len() - done);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (page.pa + off) as *const u8,
+                buf.as_mut_ptr().add(done),
+                n,
+            );
+        }
+        done += n;
+    }
+    true
 }
 
 /// Load `bytes` as a Linux process and spawn it as an EL0 task.
 /// `argv[0]` is `path`; `args` follow. Returns (pid, description).
 /// Caller (shell) runs with IRQs masked and then waits via
-/// take_output_lines/is_done/reap.
+/// take_output_lines/is_done/reap. Dynamically linked programs
+/// (PT_INTERP / DT_NEEDED) are linked by the kernel itself: see
+/// the module docs.
 pub(crate) fn spawn(
     bytes: &[u8],
     path: &str,
@@ -168,78 +229,74 @@ pub(crate) fn spawn(
     if proc().is_some() {
         return Err("a Linux process is already running".to_string());
     }
-    // ---- ELF header ----
-    if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
-        return Err("not an ELF file".to_string());
-    }
-    if bytes[4] != 2 {
-        return Err("not a 64-bit (ELFCLASS64) binary".to_string());
-    }
-    if bytes[5] != 1 {
-        return Err("not a little-endian binary".to_string());
-    }
-    let e_type = rd16(bytes, 16).unwrap_or(0);
-    let e_machine = rd16(bytes, 18).unwrap_or(0);
-    if e_machine != 183 {
-        return Err(format!(
-            "ELF machine {} is not aarch64 (needs emulation, not yet)",
-            e_machine
-        ));
-    }
-    let bias: u64 = match e_type {
-        3 => USER_BASE as u64, // ET_DYN / PIE: relocate to USER_BASE
-        2 => 0,                // ET_EXEC: absolute vaddrs
-        other => return Err(format!("ELF type {} is not executable", other)),
+    let mut main = parse_object(bytes.to_vec(), path)
+        .map_err(|e| strip_path_prefix(e, path))?;
+    main.bias = if main.e_type == 3 {
+        USER_BASE as u64 // ET_DYN / PIE: relocate to USER_BASE
+    } else {
+        0 // ET_EXEC: absolute vaddrs
     };
-    let e_entry = rd64(bytes, 24).unwrap_or(0);
-    let e_phoff = rd64(bytes, 32).unwrap_or(0) as usize;
-    let e_phentsize = rd16(bytes, 54).unwrap_or(0) as usize;
-    let e_phnum = rd16(bytes, 56).unwrap_or(0) as usize;
-    if e_phentsize != 56 || e_phnum == 0 || e_phnum > 64 {
-        return Err("bad ELF program header table".to_string());
-    }
-    if e_phoff
-        .checked_add(e_phentsize * e_phnum)
-        .map_or(true, |end| end > bytes.len())
-    {
-        return Err("truncated ELF program headers".to_string());
-    }
-
-    // ---- Program headers ----
-    let mut loads: Vec<Segment> = Vec::new();
-    let mut dynamic: Option<(u64, u64)> = None; // (file offset, filesz)
-    for i in 0..e_phnum {
-        let off = e_phoff + i * e_phentsize;
-        let p_type = rd32(bytes, off).unwrap_or(0);
-        let seg = Segment {
-            flags: rd32(bytes, off + 4).unwrap_or(0),
-            offset: rd64(bytes, off + 8).unwrap_or(0),
-            vaddr: rd64(bytes, off + 16).unwrap_or(0),
-            filesz: rd64(bytes, off + 32).unwrap_or(0),
-            memsz: rd64(bytes, off + 40).unwrap_or(0),
-        };
-        match p_type {
-            1 => loads.push(seg), // PT_LOAD
-            2 => dynamic = Some((seg.offset, seg.filesz)), // PT_DYNAMIC
-            3 => {
-                return Err(
-                    "dynamically linked ELF (PT_INTERP): needs ld-linux + libc, not yet"
-                        .to_string(),
-                )
+    let app_dir = dir_of(path);
+    let mut objects: Vec<ElfObject> = alloc::vec![main];
+    // Breadth-first DT_NEEDED closure, deduplicated by SONAME /
+    // file name, each library assigned the next library-region bias.
+    let mut lib_cursor = LINUX_LIB_BASE;
+    let mut queue: Vec<usize> = alloc::vec![0];
+    while let Some(idx) = queue.first().copied() {
+        queue.remove(0);
+        let needed: Vec<String> = objects[idx]
+            .dyn_info
+            .as_ref()
+            .map(|d| d.needed.clone())
+            .unwrap_or_default();
+        for name in needed {
+            let already = objects.iter().any(|o| {
+                o.dyn_info
+                    .as_ref()
+                    .and_then(|d| d.soname.as_deref())
+                    == Some(name.as_str())
+                    || base_of(&o.path) == name
+                    || o.path == name
+            });
+            if already {
+                continue;
             }
-            _ => {} // PT_PHDR/NOTE/GNU_STACK/RELRO/...: no action
+            if objects.len() >= MAX_OBJECTS {
+                return Err(format!("too many shared libraries (>{})", MAX_OBJECTS));
+            }
+            let (lib_path, lib_bytes) = find_library(&name, &objects[idx], &app_dir)?;
+            let mut lib = parse_object(lib_bytes, &lib_path)?;
+            if lib.e_type != 3 {
+                return Err(format!(
+                    "{}: shared library {} is not ET_DYN",
+                    path, lib_path
+                ));
+            }
+            let (lo, hi) = lib.span();
+            let span = align_up(hi - align_down(lo, PAGE_SIZE as u64), PAGE_SIZE as u64);
+            if lib_cursor + span > LINUX_LIB_LIMIT {
+                return Err(format!(
+                    "shared libraries exceed the {} MiB library region",
+                    (LINUX_LIB_LIMIT - LINUX_LIB_BASE) / (1024 * 1024)
+                ));
+            }
+            lib.bias = lib_cursor - align_down(lo, PAGE_SIZE as u64);
+            lib_cursor = align_up(lib_cursor + span, 0x1_0000);
+            kprintln!(
+                "[linux] dynamic: {} at {:#x} (from {}, needed by {})",
+                name,
+                lib.bias,
+                lib_path,
+                objects[idx].path
+            );
+            objects.push(lib);
+            queue.push(objects.len() - 1);
         }
     }
-    if loads.is_empty() {
-        return Err("ELF has no PT_LOAD segments".to_string());
-    }
 
-    // ---- Address space + segments ----
     let mut frames: Vec<usize> = Vec::new();
-    let result = load_and_spawn(
-        bytes, path, args, bias, e_type, e_entry, e_phoff, e_phnum, &loads, dynamic,
-        &mut frames,
-    );
+    let result = load_and_spawn(&mut objects, path, args, lib_cursor, &mut frames)
+        .map_err(|e| strip_path_prefix(e, path));
     if result.is_err() {
         for pa in frames {
             frame_free(pa);
@@ -249,79 +306,266 @@ pub(crate) fn spawn(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Loader errors name the object they came from; for the main
+/// program the shell already prints the path, so drop the dup.
+fn strip_path_prefix(e: String, path: &str) -> String {
+    let prefix = format!("{}: ", path);
+    match e.strip_prefix(&prefix) {
+        Some(rest) => rest.to_string(),
+        None => e,
+    }
+}
+
 fn load_and_spawn(
-    bytes: &[u8],
+    objects: &mut [ElfObject],
     path: &str,
     args: &[String],
-    bias: u64,
-    e_type: u16,
-    e_entry: u64,
-    e_phoff: usize,
-    e_phnum: usize,
-    loads: &[Segment],
-    dynamic: Option<(u64, u64)>,
+    mut lib_cursor: u64,
     frames: &mut Vec<usize>,
 ) -> Result<(u64, String), String> {
     let l1 = new_user_address_space(frames).ok_or("out of frames (page tables)")?;
-    let mut image_end: u64 = 0;
+    let dynamic = objects.len() > 1 || objects[0].interp.is_some();
     let mut exec_pages: Vec<usize> = Vec::new();
-    for seg in loads {
-        if seg.filesz > seg.memsz {
-            return Err("PT_LOAD filesz > memsz".to_string());
-        }
-        if seg
-            .offset
-            .checked_add(seg.filesz)
-            .map_or(true, |end| end as usize > bytes.len())
-        {
-            return Err("truncated ELF segment data".to_string());
-        }
-        let start = bias
-            .checked_add(seg.vaddr)
-            .ok_or("segment vaddr overflow")?;
-        let end = start
-            .checked_add(seg.memsz)
-            .ok_or("segment size overflow")?;
-        if start < USER_BASE as u64 {
-            return Err(format!(
-                "ET_EXEC segment at {:#x} overlaps the kernel identity map; relink as PIE or above {:#x}",
-                start, USER_BASE
-            ));
-        }
-        if end > LINUX_MMAP_BASE {
-            return Err("ELF image too large / overlaps mmap arena".to_string());
-        }
-        let writable = seg.flags & 2 != 0;
-        let executable = seg.flags & 1 != 0;
-        // Map every page of [start, end); frames are zeroed, so the
-        // memsz > filesz tail (BSS) is already correct.
-        let mut va = align_down(start, PAGE_SIZE as u64);
-        while va < end {
-            let (pa, _) = ensure_user_page(l1, va, writable, executable, frames)
-                .ok_or("out of frames (segment)")?;
-            if executable && !exec_pages.contains(&pa) {
-                exec_pages.push(pa);
+    let mut image_end: u64 = 0; // main program only: brk base
+
+    // ---- Map every object's PT_LOADs ----
+    for (oi, obj) in objects.iter().enumerate() {
+        for seg in &obj.loads {
+            let start = obj
+                .bias
+                .checked_add(seg.vaddr)
+                .ok_or("segment vaddr overflow")?;
+            let end = start
+                .checked_add(seg.memsz)
+                .ok_or("segment size overflow")?;
+            if start < USER_BASE as u64 {
+                return Err(format!(
+                    "{}: segment at {:#x} overlaps the kernel identity map; relink as PIE or above {:#x}",
+                    obj.path, start, USER_BASE
+                ));
             }
+            let limit = if oi == 0 { LINUX_LIB_BASE } else { LINUX_LIB_LIMIT };
+            if end > limit {
+                return Err(format!(
+                    "{}: image too large / overlaps the next region",
+                    obj.path
+                ));
+            }
+            let writable = seg.flags & 2 != 0;
+            let executable = seg.flags & 1 != 0;
+            // Map every page of [start, end); frames are zeroed, so
+            // the memsz > filesz tail (BSS) is already correct.
+            let mut va = align_down(start, PAGE_SIZE as u64);
+            while va < end {
+                let (pa, _) = ensure_user_page(l1, va, writable, executable, frames)
+                    .ok_or("out of frames (segment)")?;
+                if executable && !exec_pages.contains(&pa) {
+                    exec_pages.push(pa);
+                }
+                va += PAGE_SIZE as u64;
+            }
+            let file_bytes =
+                &obj.bytes[seg.offset as usize..(seg.offset + seg.filesz) as usize];
+            if !file_bytes.is_empty() && !write_as(l1, start, file_bytes) {
+                return Err("segment copy failed".to_string());
+            }
+            if oi == 0 {
+                image_end = image_end.max(end);
+            }
+        }
+    }
+
+    // ---- Static TLS block (AArch64 variant I) ----
+    // TP -> 16-byte TCB, then each object's PT_TLS block in load
+    // order. Module ids follow the same order (main = 1 when it
+    // has TLS), matching what DTPMOD relocations expect.
+    let mut tls_cursor = TLS_TCB_SIZE;
+    let mut module = 0u64;
+    for obj in objects.iter_mut() {
+        if let Some(tls) = &obj.tls {
+            let align = tls.align.clamp(1, PAGE_SIZE as u64);
+            if !align.is_power_of_two() {
+                return Err(format!("{}: bad PT_TLS alignment {}", obj.path, align));
+            }
+            module += 1;
+            obj.tls_module = module;
+            tls_cursor = align_up(tls_cursor, align);
+            obj.tls_offset = tls_cursor;
+            tls_cursor += tls.memsz;
+        }
+    }
+    let tls_pages = align_up(tls_cursor, PAGE_SIZE as u64);
+    if lib_cursor + tls_pages + PAGE_SIZE as u64 > LINUX_LIB_LIMIT {
+        return Err("TLS block exceeds the library region".to_string());
+    }
+    let tp = lib_cursor;
+    {
+        let mut va = tp;
+        while va < tp + tls_pages {
+            ensure_user_page(l1, va, true, false, frames).ok_or("out of frames (TLS)")?;
             va += PAGE_SIZE as u64;
         }
-        // Copy the file-backed part.
-        let file_bytes = &bytes[seg.offset as usize..(seg.offset + seg.filesz) as usize];
-        if !file_bytes.is_empty() && !write_as(l1, start, file_bytes) {
-            return Err("segment copy failed".to_string());
+        lib_cursor += tls_pages;
+        // TCB first word points at itself (glibc/musl convention).
+        write_as(l1, tp, &tp.to_le_bytes());
+        for obj in objects.iter() {
+            if let Some(tls) = &obj.tls {
+                let tmpl = &obj.bytes
+                    [tls.offset as usize..(tls.offset + tls.filesz) as usize];
+                if !tmpl.is_empty() && !write_as(l1, tp + obj.tls_offset, tmpl) {
+                    return Err("TLS template copy failed".to_string());
+                }
+            }
         }
-        image_end = image_end.max(end);
     }
 
-    // ---- Relocations (static-pie): R_AARCH64_RELATIVE / RELR ----
-    if let Some((dyn_off, dyn_sz)) = dynamic {
-        apply_relocations(bytes, loads, bias, l1, dyn_off, dyn_sz)?;
+    // ---- Loader stub page (our "interpreter", AT_BASE) ----
+    // Hand-assembled EL0 helpers, encodings verified against clang:
+    //   +0x00 __tls_get_addr: x0 -> {module, offset}; returns
+    //         TP + module_table[module] + offset (table at +0x100)
+    //   +0x20 TLSDESC resolver: returns the descriptor's second
+    //         word (the TP offset we stored there)
+    //   +0x28 rtld_fini stub: plain ret (x0 at entry)
+    let stub_va = lib_cursor;
+    {
+        let (pa, _) = ensure_user_page(l1, stub_va, false, true, frames)
+            .ok_or("out of frames (loader stub)")?;
+        exec_pages.push(pa);
+        lib_cursor += PAGE_SIZE as u64;
+        let code: [u32; 11] = [
+            0xf940_0001, // ldr x1, [x0]            ; module
+            0xf940_0402, // ldr x2, [x0, #8]        ; offset
+            0x1000_07c3, // adr x3, table (+0x100)
+            0xf861_7861, // ldr x1, [x3, x1, lsl #3]
+            0xd53b_d040, // mrs x0, TPIDR_EL0
+            0x8b01_0000, // add x0, x0, x1
+            0x8b02_0000, // add x0, x0, x2
+            0xd65f_03c0, // ret
+            0xf940_0400, // ldr x0, [x0, #8]        ; tlsdesc resolver
+            0xd65f_03c0, // ret
+            0xd65f_03c0, // ret                     ; rtld_fini stub
+        ];
+        let mut page = alloc::vec![0u8; PAGE_SIZE];
+        for (i, w) in code.iter().enumerate() {
+            page[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        // Module table: index 0 unused (0), then each module's
+        // TP offset. Bounded by MAX_OBJECTS entries.
+        for obj in objects.iter() {
+            if obj.tls_module > 0 {
+                let at = 0x100 + obj.tls_module as usize * 8;
+                page[at..at + 8].copy_from_slice(&obj.tls_offset.to_le_bytes());
+            }
+        }
+        if !write_as(l1, stub_va, &page) {
+            return Err("loader stub write failed".to_string());
+        }
     }
 
-    let entry = bias + e_entry;
+    // ---- Relocations, eager binding for every object ----
+    let mut ifunc_slots: Vec<(u64, u64)> = Vec::new(); // (slot, resolver)
+    for oi in 0..objects.len() {
+        apply_relocations(objects, oi, l1, stub_va, &mut ifunc_slots)?;
+    }
+    // DT_DEBUG / DT_PLTGOT fixups + RELRO hardening.
+    for obj in objects.iter() {
+        if let Some(d) = obj.dyn_info.as_ref() {
+            if d.debug_slot != 0 {
+                // Zeroed r_debug at stub+0x180; debuggers are not
+                // supported, this just keeps the slot sane.
+                write_as(l1, obj.bias + d.debug_slot, &(stub_va + 0x180).to_le_bytes());
+            }
+            if d.pltgot != 0 {
+                // GOT[0] = &_DYNAMIC, GOT[1]/[2] = link_map/resolver
+                // for lazy binding; we bind eagerly, so zeroes/ret.
+                write_as(l1, obj.bias + d.pltgot, &0u64.to_le_bytes());
+                write_as(l1, obj.bias + d.pltgot + 8, &0u64.to_le_bytes());
+                write_as(l1, obj.bias + d.pltgot + 16, &(stub_va + 0x28).to_le_bytes());
+            }
+        }
+        if let Some((vaddr, memsz)) = obj.relro {
+            // Pages fully inside PT_GNU_RELRO become RO+NX. A page
+            // shared with writable data outside the segment (no
+            // relro padding) stays writable — correctness first.
+            let lo = align_up(obj.bias + vaddr, PAGE_SIZE as u64);
+            let hi = align_down(obj.bias + vaddr + memsz, PAGE_SIZE as u64);
+            let mut va = lo;
+            while va < hi {
+                set_user_page_perms(l1, va, false, false);
+                va += PAGE_SIZE as u64;
+            }
+        }
+    }
+    flush_tlb();
+
+    // ---- Constructors + IFUNC resolvers via a trampoline ----
+    let entry = objects[0].bias + objects[0].entry;
     match user_translate(l1 as u64, entry) {
         Some(p) if p.executable => {}
-        _ => return Err(format!("entry point {:#x} is not in an executable segment", entry)),
+        _ => {
+            return Err(format!(
+                "entry point {:#x} is not in an executable segment",
+                entry
+            ))
+        }
+    }
+    let mut inits: Vec<u64> = Vec::new();
+    // Main program DT_PREINIT_ARRAY first, then initializers in
+    // reverse load order (dependencies before dependents).
+    if let Some(d) = objects[0].dyn_info.as_ref() {
+        collect_init_array(objects, 0, d.preinit_array, d.preinit_arraysz, l1, &mut inits)?;
+    }
+    for oi in (0..objects.len()).rev() {
+        if let Some(d) = objects[oi].dyn_info.as_ref() {
+            if d.init != 0 {
+                inits.push(objects[oi].bias + d.init);
+            }
+            collect_init_array(objects, oi, d.init_array, d.init_arraysz, l1, &mut inits)?;
+        }
+    }
+    let mut entry_pc = entry;
+    if !inits.is_empty() || !ifunc_slots.is_empty() {
+        let mut words: Vec<u32> = Vec::new();
+        // IFUNC: call resolver, store result into the GOT slot.
+        for &(slot, resolver) in &ifunc_slots {
+            load_imm64(&mut words, 16, resolver);
+            words.push(0xd63f_0200); // blr x16
+            load_imm64(&mut words, 17, slot);
+            words.push(0xf900_0220); // str x0, [x17]
+        }
+        // Constructors get (argc, argv, envp) like glibc passes.
+        for &init in &inits {
+            words.push(0xf940_03e0); // ldr x0, [sp]        ; argc
+            words.push(0x9100_23e1); // add x1, sp, #8      ; argv
+            words.push(0x8b00_0c22); // add x2, x1, x0, lsl #3
+            words.push(0x9100_2042); // add x2, x2, #8      ; envp
+            load_imm64(&mut words, 16, init);
+            words.push(0xd63f_0200); // blr x16
+        }
+        load_imm64(&mut words, 0, stub_va + 0x28); // rtld_fini stub
+        load_imm64(&mut words, 16, entry);
+        words.push(0xd61f_0200); // br x16
+        let tramp_bytes = words.len() * 4;
+        let tramp_pages = align_up(tramp_bytes as u64, PAGE_SIZE as u64);
+        if lib_cursor + tramp_pages > LINUX_LIB_LIMIT {
+            return Err("loader trampoline exceeds the library region".to_string());
+        }
+        let tramp_va = lib_cursor;
+        let mut va = tramp_va;
+        while va < tramp_va + tramp_pages {
+            let (pa, _) = ensure_user_page(l1, va, false, true, frames)
+                .ok_or("out of frames (trampoline)")?;
+            exec_pages.push(pa);
+            va += PAGE_SIZE as u64;
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        for w in &words {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        if !write_as(l1, tramp_va, &bytes) {
+            return Err("trampoline write failed".to_string());
+        }
+        entry_pc = tramp_va;
     }
     for pa in &exec_pages {
         cache_clean_exec_page(*pa);
@@ -339,16 +583,18 @@ fn load_and_spawn(
         NEXT_LINUX_PID += 1;
         p
     };
-    // AT_PHDR: where the program headers landed in memory, if a
-    // PT_LOAD covers them (the usual layout).
+    // AT_PHDR: where the main program headers landed in memory, if
+    // a PT_LOAD covers them (the usual layout).
+    let main = &objects[0];
     let mut phdr_va = 0u64;
-    for seg in loads {
+    for seg in &main.loads {
         let (o, f) = (seg.offset, seg.filesz);
-        if (e_phoff as u64) >= o && (e_phoff as u64) < o + f {
-            phdr_va = bias + seg.vaddr + (e_phoff as u64 - o);
+        if (main.phoff as u64) >= o && (main.phoff as u64) < o + f {
+            phdr_va = main.bias + seg.vaddr + (main.phoff as u64 - o);
         }
     }
-    let sp = build_stack(l1, path, args, entry, phdr_va, e_phnum, pid)?;
+    let at_base = if dynamic { stub_va } else { 0 };
+    let sp = build_stack(l1, path, args, entry, phdr_va, main.phnum, pid, at_base)?;
 
     let brk_base = align_up(image_end, PAGE_SIZE as u64);
     unsafe {
@@ -374,13 +620,14 @@ fn load_and_spawn(
     let mut uart = Uart;
     if !sched_spawn_inner(
         "linux",
-        entry,
+        entry_pc,
         0,
-        0,
+        if dynamic { stub_va + 0x28 } else { 0 }, // x0 = rtld_fini stub
         pid,
         sp,
         l1 as u64,
         PROFILE_LINUX,
+        tp,
         &mut uart,
     ) {
         // Hand the frames back to the caller's cleanup path.
@@ -390,122 +637,30 @@ fn load_and_spawn(
         unsafe { *(&raw mut LINUX) = None };
         return Err("could not spawn Linux process (task table / frames)".to_string());
     }
-    let kind = if e_type == 3 { "ET_DYN (PIE)" } else { "ET_EXEC" };
-    let info = format!(
+    let kind = if objects[0].e_type == 3 {
+        "ET_DYN (PIE)"
+    } else {
+        "ET_EXEC"
+    };
+    let mut info = format!(
         "{} aarch64, {} PT_LOAD, entry {:#x}, bias {:#x}, stack {:#x}",
         kind,
-        loads.len(),
+        objects[0].loads.len(),
         entry,
-        bias,
+        objects[0].bias,
         sp
     );
+    if dynamic {
+        info.push_str(&format!(
+            ", dynamic: interp {}, {} shared librar{}, TLS TP {:#x}, kernel ld.so",
+            objects[0].interp.as_deref().unwrap_or("(none)"),
+            objects.len() - 1,
+            if objects.len() == 2 { "y" } else { "ies" },
+            tp
+        ));
+    }
     kprintln!("[linux] loaded {} pid {}: {}", path, pid, info);
     Ok((pid, info))
-}
-
-/// Apply R_AARCH64_RELATIVE relocations from PT_DYNAMIC (RELA and
-/// packed RELR forms). This is what a static-pie libc _start would
-/// do for itself; doing it in the loader also covers freestanding
-/// PIEs. Writes go through frame PAs, so RELRO pages are fine.
-fn apply_relocations(
-    bytes: &[u8],
-    loads: &[Segment],
-    bias: u64,
-    l1: usize,
-    dyn_off: u64,
-    dyn_sz: u64,
-) -> Result<(), String> {
-    let (mut rela, mut rela_sz, mut rela_ent) = (0u64, 0u64, 24u64);
-    let (mut relr, mut relr_sz) = (0u64, 0u64);
-    let mut off = dyn_off as usize;
-    let dyn_end = (dyn_off + dyn_sz) as usize;
-    while off + 16 <= dyn_end && off + 16 <= bytes.len() {
-        let tag = rd64(bytes, off).unwrap_or(0) as i64;
-        let val = rd64(bytes, off + 8).unwrap_or(0);
-        match tag {
-            0 => break,                    // DT_NULL
-            1 => return Err("ELF needs shared libraries (DT_NEEDED), not yet".to_string()),
-            7 => rela = val,               // DT_RELA
-            8 => rela_sz = val,            // DT_RELASZ
-            9 => rela_ent = val,           // DT_RELAENT
-            35 => relr = val,              // DT_RELR
-            36 => relr_sz = val,           // DT_RELRSZ
-            _ => {}
-        }
-        off += 16;
-    }
-    // vaddr -> file offset, for reading the relocation tables.
-    let file_off = |vaddr: u64| -> Option<usize> {
-        for seg in loads {
-            if vaddr >= seg.vaddr && vaddr < seg.vaddr + seg.filesz {
-                return Some((seg.offset + (vaddr - seg.vaddr)) as usize);
-            }
-        }
-        None
-    };
-    if rela_sz > 0 {
-        if rela_ent != 24 {
-            return Err("unsupported DT_RELAENT".to_string());
-        }
-        let base = file_off(rela).ok_or("DT_RELA not in file")?;
-        let mut i = 0u64;
-        while i + 24 <= rela_sz {
-            let e = base + i as usize;
-            let r_offset = rd64(bytes, e).ok_or("truncated RELA")?;
-            let r_info = rd64(bytes, e + 8).ok_or("truncated RELA")?;
-            let r_addend = rd64(bytes, e + 16).ok_or("truncated RELA")?;
-            if r_info & 0xffff_ffff != 1027 {
-                return Err(format!(
-                    "unsupported relocation type {} (only R_AARCH64_RELATIVE)",
-                    r_info & 0xffff_ffff
-                ));
-            }
-            let value = (bias + r_addend).to_le_bytes();
-            if !write_as(l1, bias + r_offset, &value) {
-                return Err("relocation target not mapped".to_string());
-            }
-            i += 24;
-        }
-    }
-    if relr_sz > 0 {
-        // RELR: address words set the cursor, odd words are bitmaps
-        // of the following 63 slots. Each slot gets += bias.
-        let base = file_off(relr).ok_or("DT_RELR not in file")?;
-        let mut cursor = 0u64;
-        let mut i = 0u64;
-        while i + 8 <= relr_sz {
-            let word = rd64(bytes, base + i as usize).ok_or("truncated RELR")?;
-            if word & 1 == 0 {
-                cursor = word;
-                relr_apply(l1, bias, cursor)?;
-                cursor += 8;
-            } else {
-                let mut bits = word >> 1;
-                let mut slot = cursor;
-                while bits != 0 {
-                    if bits & 1 != 0 {
-                        relr_apply(l1, bias, slot)?;
-                    }
-                    bits >>= 1;
-                    slot += 8;
-                }
-                cursor += 63 * 8;
-            }
-            i += 8;
-        }
-    }
-    Ok(())
-}
-
-fn relr_apply(l1: usize, bias: u64, vaddr: u64) -> Result<(), String> {
-    let va = bias + vaddr;
-    let page = user_translate(l1 as u64, va).ok_or("RELR target not mapped")?;
-    let pa = page.pa + (va as usize & (PAGE_SIZE - 1));
-    unsafe {
-        let cur = read_volatile(pa as *const u64);
-        write_volatile(pa as *mut u64, cur + bias);
-    }
-    Ok(())
 }
 
 /// Build the Linux initial stack: strings at the top, then
@@ -519,6 +674,7 @@ fn build_stack(
     phdr_va: u64,
     phnum: usize,
     pid: u64,
+    at_base: u64,
 ) -> Result<u64, String> {
     let mut top = LINUX_STACK_TOP;
     let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -561,7 +717,7 @@ fn build_stack(
         (4, 56),                   // AT_PHENT
         (5, phnum as u64),         // AT_PHNUM
         (6, PAGE_SIZE as u64),     // AT_PAGESZ
-        (7, 0),                    // AT_BASE (no interpreter)
+        (7, at_base),              // AT_BASE (loader stub page, m25)
         (8, 0),                    // AT_FLAGS
         (9, entry),                // AT_ENTRY
         (11, 0),                   // AT_UID
@@ -1082,8 +1238,10 @@ pub(crate) fn handle_linux_syscall(frame: u64) -> u64 {
         222 => linux_mmap(a0, a1, a2, a3, a4),           // mmap
         215 => linux_munmap(a0, a1),                     // munmap
         226 => linux_mprotect(a0, a1, a2),               // mprotect
+        233 => 0,                                        // madvise: accepted, no-op
         160 => linux_uname(a0),                          // uname
         172 => proc().map_or(1, |p| p.pid as i64),       // getpid
+        178 => proc().map_or(1, |p| p.pid as i64),       // gettid (single thread)
         173 => 1,                                        // getppid (the shell)
         174 | 175 | 176 | 177 => 0,                      // getuid/euid/gid/egid
         124 => {

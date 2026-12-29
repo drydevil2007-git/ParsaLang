@@ -5,6 +5,7 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 all: build
 
 build:
+	@if [ ! -f ../../../apps/hello-dyn/hello-dyn.elf ] || [ ! -f ../../../apps/hello-dyn/libparsa.so ] || [ ! -f ../../../apps/hello-dyn/libparsa-base.so ]; then sh ../../../tools/build_hello_dyn.sh; fi
 	cargo build --release
 
 run: build

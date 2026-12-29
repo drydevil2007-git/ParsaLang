@@ -72,6 +72,7 @@ def main():
         command("ls /apps/hello-tar/hello-tar")
         command("pkg list /hello-parsa-zst.deb")
         command("install /hello-parsa-zst.deb")
+        command("cat /apps/hello-parsa-zst/usr/share/doc/hello-parsa-zst/readme.txt")
         command("pkg list /hello-parsa-xz.deb")
         command("install /hello-parsa-xz.deb")
         command("cat /apps/hello-parsa-xz/usr/share/doc/hello-parsa-xz/readme.txt")

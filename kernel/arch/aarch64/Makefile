@@ -87,21 +87,22 @@ test-file: build
 
 # Drive milestone-18 Linux ELF profile via the shell: `run
 # /hello.elf world` loads the seeded static aarch64 PIE as an EL0
-# process (Linux syscalls: write/uname/brk/mmap/read/fstat/...).
+# process (Linux syscalls: write/uname/brk/mmap/read/fstat/...),
+# exit code 7 reported, second run after reap; assert serial
+# evidence and save docs/screenshot-m18.png
 test-elf: build
 	python3 elf_test.py
 
-# M19 package install test plus host-side decoder/parser tests.
+# Milestone 19: deb/tar.gz install via shell (traversal + symlink refused)
 test-pkg: build
 	python3 pkg_test.py
 
+# Host-side package decoder tests (inflate + xz + pkg incl. zstd,
+# milestones 19/23/24): exact kernel sources compiled for the host
 test-pkg-host:
 	sh ../../../tools/test_pkg_host.sh
 
-pkg-samples:
-	python3 ../../../tools/build_sample_packages.py
-
-# M21 settings window + minimize/restore via QMP pointer.
+# Milestone 21: settings window + minimize/restore via QMP pointer
 test-settings: build
 	python3 settings_test.py
 

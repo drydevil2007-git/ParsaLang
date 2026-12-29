@@ -15,6 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 mod desktop;
 mod pe;
+mod usermode;
 
 // Multiboot1 header + 32-bit entry -> long mode.
 global_asm!(
@@ -34,7 +35,9 @@ global_asm!(
 
     .section .bss
     .align 4096
+    .global pml4
 pml4: .skip 4096
+    .global pdpt
 pdpt: .skip 4096
 pd:   .skip 16384
     .align 16
@@ -160,7 +163,7 @@ macro_rules! kprintln {
     }};
 }
 
-static TICKS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TICKS: AtomicU64 = AtomicU64::new(0);
 
 // --- IDT ---
 #[repr(C, packed)]
@@ -200,15 +203,7 @@ pub extern "C" fn timer_handler_rust() {
     unsafe { outb(0x20, 0x20) }; // PIC EOI
 }
 
-#[no_mangle]
-pub extern "C" fn fault_handler_rust() {
-    kprintln!("exception! halting");
-    loop {
-        unsafe { asm!("hlt") };
-    }
-}
-
-extern "C" { fn timer_stub(); fn fault_stub(); }
+extern "C" { fn timer_stub(); }
 // Interrupt entry stubs — assembly because only asm can save the
 // interrupted registers and `iretq` back. Contract: the CPU has
 // already pushed SS/RSP/RFLAGS/CS/RIP; timer_stub additionally
@@ -225,11 +220,6 @@ timer_stub:
     call timer_handler_rust
     pop r11; pop r10; pop r9; pop r8; pop rdi; pop rsi; pop rdx; pop rcx; pop rax
     iretq
-    .global fault_stub
-fault_stub:
-    call fault_handler_rust
-1:  hlt
-    jmp 1b
 "#);
 
 #[no_mangle]
@@ -245,11 +235,12 @@ pub extern "C" fn kernel_main() -> ! {
         outb(COM1 + 4, 0x0B);
     }
     kprintln!("ParsaOS x86_64: hello from x86_64");
-    kprintln!("  milestone x1: multiboot -> long mode, serial, IDT + PIT timer");
+    kprintln!("  milestone 26: multiboot -> long mode, ring-3 PE/DLL + Win32 windows");
 
+    usermode::init();
     unsafe {
         for i in 0..32 {
-            IDT[i].set(fault_stub as *const () as u64);
+            IDT[i].set(usermode::isr_stub(i));
         }
         IDT[32].set(timer_stub as *const () as u64);
         IDT[33].set(desktop::kbd_stub as *const () as u64);
@@ -280,7 +271,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("  IDT + PIC + PIT 100Hz up, waiting for ticks (hlt)");
     desktop::init();
-    pe::run_hello();
+    pe::run_all();
     loop {
         unsafe { asm!("hlt") };
     }

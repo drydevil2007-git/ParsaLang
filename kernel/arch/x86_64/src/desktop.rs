@@ -18,6 +18,186 @@ static mut LINE_LEN: usize = 0;
 static mut SHIFT: bool = false;
 static mut ALT: bool = false;
 
+// --- Milestone 26: Win32 app windows + message queue ---
+const MAX_WINS: usize = 2;
+const WIN_LINES: usize = 10;
+const WIN_LINE_CAP: usize = 92;
+
+#[derive(Clone, Copy)]
+struct Win {
+    active: bool,
+    visible: bool,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    title: [u8; 64],
+    title_len: usize,
+    lines: [[u8; WIN_LINE_CAP]; WIN_LINES],
+    line_lens: [usize; WIN_LINES],
+}
+
+impl Win {
+    const fn new() -> Self {
+        Win {
+            active: false,
+            visible: false,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            title: [0; 64],
+            title_len: 0,
+            lines: [[0; WIN_LINE_CAP]; WIN_LINES],
+            line_lens: [0; WIN_LINES],
+        }
+    }
+}
+
+static mut WINS: [Win; MAX_WINS] = [Win::new(), Win::new()];
+static mut KEY_Q: [u8; 64] = [0; 64];
+static mut KEY_HEAD: usize = 0;
+static mut KEY_TAIL: usize = 0;
+static mut QUIT_FLAG: bool = false;
+
+fn win_slot(hwnd: u64) -> Option<usize> {
+    if hwnd >= 1 && (hwnd as usize) <= MAX_WINS {
+        Some(hwnd as usize - 1)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn app_active() -> bool {
+    unsafe { WINS.iter().any(|w| w.active) }
+}
+
+pub(crate) fn reset_app() {
+    unsafe {
+        WINS = [Win::new(), Win::new()];
+        KEY_HEAD = 0;
+        KEY_TAIL = 0;
+        QUIT_FLAG = false;
+    }
+}
+
+pub(crate) fn win_create(title: &str, x: usize, y: usize, w: usize, h: usize) -> u64 {
+    unsafe {
+        for i in 0..MAX_WINS {
+            if !WINS[i].active {
+                WINS[i] = Win::new();
+                let win = &mut WINS[i];
+                win.active = true;
+                win.visible = true;
+                win.w = w.clamp(240, W - 40);
+                win.h = h.clamp(160, H - 140);
+                win.x = x.min(W.saturating_sub(win.w + 10));
+                win.y = y.clamp(56, H.saturating_sub(win.h + 100));
+                let n = title.len().min(63);
+                win.title[..n].copy_from_slice(&title.as_bytes()[..n]);
+                win.title_len = n;
+                redraw();
+                return (i + 1) as u64;
+            }
+        }
+        0
+    }
+}
+
+pub(crate) fn win_show(hwnd: u64) {
+    if let Some(i) = win_slot(hwnd) {
+        unsafe { WINS[i].visible = true; }
+        redraw();
+    }
+}
+pub(crate) fn win_redraw(hwnd: u64) {
+    if win_slot(hwnd).is_some() {
+        redraw();
+    }
+}
+pub(crate) fn win_set_title(hwnd: u64, title: &str) {
+    if let Some(i) = win_slot(hwnd) {
+        unsafe {
+            let win = &mut WINS[i];
+            let n = title.len().min(63);
+            win.title[..n].copy_from_slice(&title.as_bytes()[..n]);
+            win.title_len = n;
+        }
+        redraw();
+    }
+}
+pub(crate) fn win_destroy(hwnd: u64) {
+    if let Some(i) = win_slot(hwnd) {
+        unsafe { WINS[i].active = false; WINS[i].visible = false; }
+        redraw();
+    }
+}
+pub(crate) fn win_text_line(hwnd: u64, y: usize, text: &str) {
+    if let Some(i) = win_slot(hwnd) {
+        unsafe {
+            let win = &mut WINS[i];
+            let line = (y / 20).min(WIN_LINES - 1);
+            let n = text.len().min(WIN_LINE_CAP);
+            win.lines[line][..n].copy_from_slice(&text.as_bytes()[..n]);
+            win.line_lens[line] = n;
+        }
+        redraw();
+    }
+}
+pub(crate) fn win_client_size(hwnd: u64) -> (usize, usize) {
+    if let Some(i) = win_slot(hwnd) {
+        unsafe {
+            let win = &WINS[i];
+            (win.w.saturating_sub(32), win.h.saturating_sub(76))
+        }
+    } else {
+        (0, 0)
+    }
+}
+
+pub(crate) fn msgbox(caption: &str, text: &str) -> u64 {
+    let hwnd = win_create(caption, 380, 220, 520, 220);
+    if hwnd != 0 {
+        for (i, line) in text.lines().take(WIN_LINES - 1).enumerate() {
+            win_text_line(hwnd, i * 20 + 12, line);
+        }
+    }
+    hwnd
+}
+
+pub(crate) fn key_push(c: u8) {
+    unsafe {
+        let next = (KEY_TAIL + 1) % 64;
+        if next != KEY_HEAD {
+            KEY_Q[KEY_TAIL] = c;
+            KEY_TAIL = next;
+        }
+    }
+}
+pub(crate) fn key_pop() -> Option<u8> {
+    unsafe {
+        if KEY_HEAD == KEY_TAIL {
+            None
+        } else {
+            let c = KEY_Q[KEY_HEAD];
+            KEY_HEAD = (KEY_HEAD + 1) % 64;
+            Some(c)
+        }
+    }
+}
+pub(crate) fn request_quit() {
+    unsafe { QUIT_FLAG = true; }
+}
+pub(crate) fn quit_requested() -> bool {
+    unsafe { QUIT_FLAG }
+}
+
+pub(crate) fn redraw() {
+    if FB.load(Ordering::Relaxed) != 0 {
+        draw_desktop();
+    }
+}
+
 pub fn glyph(c: char) -> [&'static str; 8] {
     match c {
         ' ' => ["........"; 8],
@@ -87,6 +267,21 @@ pub fn glyph(c: char) -> [&'static str; 8] {
         'v' => ["........", "........", "#......#", "#......#", "#......#", ".#....#.", "..#..#..", "...##..."],
         'x' => ["........", "........", "#.....#.", ".#...#..", "..#.#...", ".#...#..", "#.....#.", "........"],
         'y' => ["........", "........", "#.....#.", "#.....#.", "#.....#.", ".######.", "......#.", ".#####.."],
+        'D' => ["######..", "#.....#.", "#......#", "#......#", "#......#", "#......#", "#.....#.", "######.."],
+        'G' => [".######.", "#......#", "#.......", "#.......", "#....###", "#......#", "#......#", ".######."],
+        'J' => ["..######", "......#.", "......#.", "......#.", "......#.", "#.....#.", "#.....#.", ".#####.."],
+        'X' => ["#......#", "#......#", ".#....#.", "..#..#..", "...#....", "..#..#..", ".#....#.", "#......#"],
+        'Z' => ["########", "......#.", ".....#..", "....#...", "...#....", "..#.....", ".#......", "########"],
+        '!' => ["...#....", "...#....", "...#....", "...#....", "...#....", "........", "...#....", "...#...."],
+        '(' => ["....#...", "...#....", "..#.....", "..#.....", "..#.....", "..#.....", "...#....", "....#..."],
+        ')' => ["..#.....", "...#....", "....#...", "....#...", "....#...", "....#...", "...#....", "..#....."],
+        '[' => ["..####..", "..#.....", "..#.....", "..#.....", "..#.....", "..#.....", "..#.....", "..####.."],
+        ']' => ["..####..", ".....#..", ".....#..", ".....#..", ".....#..", ".....#..", ".....#..", "..####.."],
+        '_' => ["........", "........", "........", "........", "........", "........", "........", "########"],
+        '?' => [".######.", "#......#", ".......#", "......#.", ".....#..", "....#...", "........", "....#..."],
+        '"' => ["..#..#..", "..#..#..", "..#..#..", "........", "........", "........", "........", "........"],
+        ';' => ["........", "...#....", "........", "........", "...#....", "...#....", "..#.....", "........"],
+        '#' => [".#..#...", ".#..#...", "#######.", ".#..#...", ".#..#...", "#######.", ".#..#...", ".#..#..."],
         _ => ["########", "#......#", "#......#", "#......#", "#......#", "#......#", "#......#", "########"],
     }
 }
@@ -217,6 +412,7 @@ fn draw_desktop() {
     text(64, 150, 2, 0xCCCCCC, "Bochs VBE 1280x720 + PS/2 keyboard");
     text(64, 178, 2, 0xCCCCCC, "Type something and press Enter.");
     draw_line();
+    draw_windows();
     // Floating dock.
     let dock_x = (W - 452) / 2;
     rrect(dock_x, H - 88, 452, 72, 24, 0x10121A, 220);
@@ -229,6 +425,31 @@ fn draw_desktop() {
     text(dock_x + 160, H - 66, 2, 0xFFFFFF, "P");
     text(dock_x + 224, H - 66, 2, 0xCCCCCC, "S");
     text(dock_x + 316, H - 66, 2, 0xFFFFFF, "ParsaOS");
+}
+
+fn draw_windows() {
+    unsafe {
+        for win in WINS.iter() {
+            if !win.active || !win.visible {
+                continue;
+            }
+            let (x, y, w, h) = (win.x, win.y, win.w, win.h);
+            rrect(x, y, w, h, 24, 0x10121A, 235);
+            rrect(x + 12, y + 10, 28, 28, 8, 0x0A84FF, 255);
+            text(x + 21, y + 16, 2, 0xFFFFFF, "W");
+            let title = core::str::from_utf8_unchecked(&win.title[..win.title_len]);
+            text(x + 52, y + 16, 2, 0xFFFFFF, title);
+            circle(x + w - 24, y + 24, 12, 0xFF7A1A);
+            rect(x + 16, y + 50, w - 32, h - 66, 0x000000, 120);
+            for (i, line) in win.lines.iter().enumerate() {
+                let len = win.line_lens[i];
+                if len > 0 {
+                    let s = core::str::from_utf8_unchecked(&line[..len]);
+                    text(x + 28, y + 64 + i * 20, 2, 0xE8E8EC, s);
+                }
+            }
+        }
+    }
 }
 
 fn draw_line() {
@@ -327,22 +548,33 @@ pub extern "C" fn kbd_handler_rust() {
             0xAA | 0xB6 => SHIFT = false,
             0x38 => ALT = true,
             0xB8 => ALT = false,
+            0x01 => { // escape
+                if app_active() { key_push(27); }
+            }
             0x0E => { // backspace
-                if LINE_LEN > 0 { LINE_LEN -= 1; draw_line(); }
+                if app_active() {
+                    key_push(8);
+                } else if LINE_LEN > 0 {
+                    LINE_LEN -= 1;
+                    draw_line();
+                }
             }
             0x1C => { // enter
-                let line = core::str::from_utf8_unchecked(&LINE[..LINE_LEN]);
-                kprintln!("[kbd] {}", line);
-                LINE_LEN = 0;
-                draw_line();
+                if app_active() {
+                    key_push(b'\r');
+                } else {
+                    let line = core::str::from_utf8_unchecked(&LINE[..LINE_LEN]);
+                    kprintln!("[kbd] {}", line);
+                    LINE_LEN = 0;
+                    draw_line();
+                }
             }
             _ if code & 0x80 == 0 => {
-                if ALT && (code == 0x2A || code == 0x36) {
-                    // unreachable: shift handled above
-                }
                 if let Some(mut c) = scancode_char(code, SHIFT) {
                     if SHIFT && c.is_ascii_lowercase() { c -= 32; }
-                    if LINE_LEN < 96 {
+                    if app_active() {
+                        key_push(c);
+                    } else if LINE_LEN < 96 {
                         LINE[LINE_LEN] = c;
                         LINE_LEN += 1;
                         draw_line();

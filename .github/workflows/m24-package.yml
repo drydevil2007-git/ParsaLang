@@ -1,4 +1,4 @@
-name: ParsaOS M24 package checks
+name: ParsaOS CI
 
 on:
   push:
@@ -10,45 +10,59 @@ permissions:
   contents: read
 
 jobs:
-  package-m24:
+  build-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-none
-      - name: Install QEMU
+          targets: aarch64-unknown-none, x86_64-unknown-none
+      - name: Install QEMU and build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld qemu-system-arm zstd
+          sudo apt-get install -y clang lld qemu-system-arm qemu-system-x86 zstd
       - name: Build seeded app fixtures
         run: |
           sh tools/build_hello_elf.sh
+          sh tools/build_hello_dyn.sh
           cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa
-          python tools/build_sample_packages.py
+          python3 tools/build_sample_packages.py
+          python3 tools/build_hello_exe.py
+          python3 tools/build_win_fixtures.py
       - name: Run ParsaLang tests
         run: cargo test --manifest-path lang/Cargo.toml
       - name: Run host package decoder tests
         working-directory: kernel/arch/aarch64
         run: make test-pkg-host
-      - name: Run affected shell, GUI, format and package tests in QEMU
+      - name: Run aarch64 QEMU tests (shell, GUI, format, ELF, dynamic, packages)
         working-directory: kernel/arch/aarch64
-        run: make test test-shell test-gui test-file test-elf test-pkg
-      - name: Upload serial log and screenshot
+        run: |
+          make test
+          make test-shell
+          make test-gui
+          make test-file
+          make test-elf
+          make test-dyn
+          make test-pkg
+      - name: Run x86_64 QEMU tests (desktop, PE/DLL, ring-3 isolation, Win32 window)
+        run: |
+          make -C kernel/arch/x86_64 test
+          make -C kernel/arch/x86_64 test-desktop
+      - name: Upload serial logs and screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: parsaos-m24-evidence
+          name: parsaos-evidence
           path: |
             kernel/arch/aarch64/qemu.log
             kernel/arch/aarch64/qemu-elf.log
             kernel/arch/aarch64/qemu-shell.log
             kernel/arch/aarch64/qemu-gui.log
             kernel/arch/aarch64/qemu-file.log
+            kernel/arch/aarch64/qemu-dyn.log
             kernel/arch/aarch64/qemu-pkg.log
-            docs/screenshot-m11.png
-            docs/screenshot-m13.png
-            docs/screenshot-m16.png
-            docs/screenshot-m18.png
-            docs/screenshot-m19.png
+            kernel/arch/x86_64/qemu.log
+            kernel/arch/x86_64/qemu-desktop.log
+            docs/screenshot-*.png
           if-no-files-found: warn

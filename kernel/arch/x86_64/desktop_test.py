@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Milestone 20+22 QEMU test: x86_64 glass desktop + PE loader.
+"""Milestone 20+22+26 QEMU test: x86_64 glass desktop, PE/DLL loader,
+ring-3 user isolation and Win32 GUI window.
 
-Boots with std VGA, asserts serial: Bochs VBE desktop ready,
-embedded hello.exe (PE32+) imports resolved to Win32 stubs,
-WriteConsoleA output, ExitProcess code 42; then types "hi" +
-Enter via QMP sendkey (PS/2 IRQ1) and checks [kbd] echo.
-Saves screenshot (default ~/workspace/your_files/parsaos-m20.png).
+Boots with std VGA and asserts serial evidence:
+  - Bochs VBE desktop ready
+  - parsa_ui.dll loads as a real PE DLL at 0x1a0000000 (relocated from
+    0x1b0000000 with one DIR64 fixup, one import, one export)
+  - hello.exe runs at ring 3 and exits 42
+  - isolation.exe: syscall rejects a kernel pointer, a direct ring-3
+    write to kernel memory faults and kills only the process
+  - wingui.exe calls the DLL export, creates a Win32 window, paints
+    text, receives typed characters through WM_CHAR/TextOutW, and
+    exits cleanly on Enter
+Types "hi" + Enter via QMP sendkey (PS/2 IRQ1) and saves a 1280x720
+screenshot (default docs/screenshot-m26.png).
 """
 import json
 import os
@@ -16,8 +24,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(HERE, "target/x86_64-unknown-none/release/parsaos-x86_64")
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
-    "~/workspace/your_files/parsaos-m20.png")
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    HERE, "../../../docs/screenshot-m26.png")
 SOCK = "/tmp/parsaos-qmp-x86.sock"
 PPM = "/tmp/parsaos-screen-x86.ppm"
 LOG = os.path.join(HERE, "qemu-desktop.log")
@@ -27,8 +35,11 @@ from screenshot import ppm_to_png  # noqa: E402
 
 class Qmp:
     def __init__(self, path):
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.connect(path)
+        if hasattr(socket, "AF_UNIX"):
+            self.sock = socket.socket(socket.AF_UNIX)
+            self.sock.connect(path)
+        else:
+            raise RuntimeError("no AF_UNIX")
         self.sock.settimeout(10)
         self.buf = b""
         self._read()
@@ -69,13 +80,15 @@ def main():
         "-kernel", KERNEL,
     ])
     try:
-        time.sleep(3.0)
+        time.sleep(3.5)
         q = Qmp(SOCK)
-        for k in ("h", "i", "ret"):
+        for k in ("h", "i"):
             q.sendkey(k)
-        time.sleep(1.5)
+        time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
         time.sleep(0.5)
+        q.sendkey("ret")
+        time.sleep(1.5)
         q.execute("quit")
         time.sleep(0.5)
         proc.wait(timeout=10)
@@ -92,12 +105,25 @@ def main():
     checks = [
         "ParsaOS x86_64: hello",
         "[desktop] x86_64 glass desktop ready 1280x720",
-        "[pe] imports from kernel32.dll",
-        "[pe]   WriteConsoleA -> stub",
-        "[pe]   ExitProcess -> stub",
+        "[pe] loaded DLL parsa_ui.dll at 0x1a0000000 (preferred 0x1b0000000, 1 DIR64 relocs, 1 imports, 1 exports)",
+        "[win32] parsa_ui.dll: real PE DLL export running in ring 3 via Win32 syscall stubs!",
+        "[pe] hello.exe loaded at 0x140000000 for ring 3",
         "[win32] Hello from a Windows EXE on ParsaOS!",
+        "[pe] ExitProcess(42)",
         "[pe] hello.exe exited with code 42",
-        "[kbd] hi",
+        "[win32] WriteConsoleA rejected invalid user pointer 0x40000000",
+        "[pe] ring3 fault: #PF (vector 14) err 0x7",
+        "-> process killed (user isolation OK)",
+        "[pe] isolation.exe killed (exit code 0xc0000005)",
+        "[pe] wingui.exe loaded at 0x140000000 for ring 3",
+        "[win32] CreateWindowExW \"ParsaOS Win32 Demo\" at 340,120 560x320 -> hwnd 1",
+        "[win32] ShowWindow(hwnd 1, cmd 5)",
+        "[win32] UpdateWindow(hwnd 1)",
+        "[win32] TextOutW hdc=1 x=0 y=0 \"Ready. Type something and press Enter.\"",
+        "[win32] TextOutW hdc=1 x=0 y=24 \"hi\"",
+        "[win32] PostQuitMessage(0)",
+        "[pe] ExitProcess(0)",
+        "[pe] wingui.exe exited with code 0",
         "tick ",
     ]
     failed = [c for c in checks if c not in log]

@@ -577,6 +577,50 @@ fn scancode_char(code: u8, shift: bool) -> Option<u8> {
     })
 }
 
+pub(crate) fn type_char(c: u8) {
+    unsafe {
+        if app_active() {
+            key_push(c);
+        } else if LINE_LEN < 96 {
+            LINE[LINE_LEN] = c;
+            LINE_LEN += 1;
+            draw_line();
+        }
+    }
+}
+
+pub(crate) fn press_enter() {
+    unsafe {
+        if app_active() {
+            key_push(b'\r');
+        } else {
+            let line = core::str::from_utf8_unchecked(&LINE[..LINE_LEN]);
+            kprintln!("[kbd] {}", line);
+            LINE_LEN = 0;
+            draw_line();
+        }
+    }
+}
+
+pub(crate) fn press_backspace() {
+    unsafe {
+        if app_active() {
+            key_push(8);
+        } else if LINE_LEN > 0 {
+            LINE_LEN -= 1;
+            draw_line();
+        }
+    }
+}
+
+pub(crate) fn press_escape() {
+    unsafe {
+        if app_active() {
+            key_push(27);
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kbd_handler_rust() {
     unsafe {
@@ -594,37 +638,13 @@ pub extern "C" fn kbd_handler_rust() {
             0xAA | 0xB6 => SHIFT = false,
             0x38 => ALT = true,
             0xB8 => ALT = false,
-            0x01 => { // escape
-                if app_active() { key_push(27); }
-            }
-            0x0E => { // backspace
-                if app_active() {
-                    key_push(8);
-                } else if LINE_LEN > 0 {
-                    LINE_LEN -= 1;
-                    draw_line();
-                }
-            }
-            0x1C => { // enter
-                if app_active() {
-                    key_push(b'\r');
-                } else {
-                    let line = core::str::from_utf8_unchecked(&LINE[..LINE_LEN]);
-                    kprintln!("[kbd] {}", line);
-                    LINE_LEN = 0;
-                    draw_line();
-                }
-            }
+            0x01 => press_escape(),
+            0x0E => press_backspace(),
+            0x1C => press_enter(),
             _ if code & 0x80 == 0 => {
                 if let Some(mut c) = scancode_char(code, SHIFT) {
                     if SHIFT && c.is_ascii_lowercase() { c -= 32; }
-                    if app_active() {
-                        key_push(c);
-                    } else if LINE_LEN < 96 {
-                        LINE[LINE_LEN] = c;
-                        LINE_LEN += 1;
-                        draw_line();
-                    }
+                    type_char(c);
                 }
             }
             _ => {}

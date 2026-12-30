@@ -15,6 +15,7 @@ cp "$KERNEL" "$STAGE/boot/parsaos-x86_64"
 cat > "$STAGE/boot/grub/grub.cfg" <<'CFG'
 set timeout=0
 set default=0
+insmod multiboot
 set gfxpayload=1280x720x32,1280x768x32,1280x800x32,1280x1024x32
 menuentry "ParsaOS x86_64" {
     multiboot /boot/parsaos-x86_64

@@ -62,14 +62,29 @@ class Qmp:
         time.sleep(delay)
 
 
+def find_ovmf():
+    candidates = [
+        "/usr/share/ovmf/OVMF.fd",
+        "/usr/share/OVMF/OVMF.fd",
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
 def main():
     args = [a for a in sys.argv[1:]]
+    uefi = "--uefi" in args
+    args = [a for a in args if a != "--uefi"]
     boot = BOOT_IMG
     out = os.path.join(HERE, "../../../docs/screenshot-m29-bios.png")
     if args and args[0].endswith(".iso"):
         boot = args[0]
-        out = os.path.join(HERE, "../../../docs/screenshot-m29-iso.png")
-        log = os.path.join(HERE, "qemu-iso.log")
+        out = os.path.join(HERE, "../../../docs/screenshot-m29-uefi.png" if uefi else "../../../docs/screenshot-m29-iso.png")
+        log = os.path.join(HERE, "qemu-uefi.log" if uefi else "qemu-iso.log")
     else:
         if args:
             boot = args[0]
@@ -87,12 +102,31 @@ def main():
         drive_args = ["-cdrom", boot, "-boot", "d"]
     else:
         drive_args = ["-drive", f"format=raw,file={boot}", "-boot", "c"]
+    machine_args = ["-machine", "q35"] if uefi else []
+    if uefi:
+        ovmf = find_ovmf()
+        if not ovmf:
+            print("missing OVMF firmware (install the ovmf package)")
+            sys.exit(1)
+        if ovmf.endswith(".fd") and ("CODE" in os.path.basename(ovmf)):
+            vars_src = ovmf.replace("CODE", "VARS")
+            vars_copy = os.path.join(HERE, "target/ovmf-vars.fd")
+            os.makedirs(os.path.dirname(vars_copy), exist_ok=True)
+            with open(vars_src, "rb") as fsrc, open(vars_copy, "wb") as fdst:
+                fdst.write(fsrc.read())
+            fw_args = ["-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
+                       "-drive", f"if=pflash,format=raw,file={vars_copy}"]
+        else:
+            fw_args = ["-bios", ovmf]
+        print(f"UEFI firmware: {ovmf}")
+    else:
+        fw_args = []
     proc = subprocess.Popen([
         "qemu-system-x86_64", "-m", "512M", "-vga", "std",
         "-display", "none",
         "-serial", f"file:{log}", "-qmp", f"unix:{SOCK},server,nowait",
         "-no-reboot",
-    ] + drive_args)
+    ] + machine_args + fw_args + drive_args)
     try:
         deadline = time.time() + 20.0
         while time.time() < deadline:

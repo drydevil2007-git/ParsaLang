@@ -649,6 +649,7 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
                     asm!("hlt");
                     asm!("cli");
                 }
+                crate::usb::poll();
             }
         }
         SYS_DISPATCH_MESSAGE_W => {

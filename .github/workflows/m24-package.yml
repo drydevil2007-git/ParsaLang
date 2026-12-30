@@ -22,10 +22,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-none, x86_64-unknown-none
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            lang/target
+            kernel/arch/aarch64/target
+            kernel/arch/x86_64/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - name: Install QEMU and build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld qemu-system-arm qemu-system-x86 zstd grub-pc-bin grub-common xorriso mtools
+          sudo apt-get install -y clang lld qemu-system-arm qemu-system-x86 zstd grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools ovmf
       - name: Build seeded app fixtures
         run: |
           sh tools/build_hello_elf.sh
@@ -67,12 +79,15 @@ jobs:
           make test-m28
           make test-m29
           make test-m30
-      - name: Run x86_64 QEMU tests (desktop, PE/DLL, ring-3 isolation, Win32 window, bare-metal BIOS/ISO boot)
+      - name: Run x86_64 QEMU tests (desktop, PE/DLL, Win32, HDA audio, xHCI USB, BIOS/ISO/UEFI boot)
         run: |
           make -C kernel/arch/x86_64 test
           make -C kernel/arch/x86_64 test-desktop
+          make -C kernel/arch/x86_64 test-hda
+          make -C kernel/arch/x86_64 test-usb
           make -C kernel/arch/x86_64 test-bios
           make -C kernel/arch/x86_64 test-iso
+          make -C kernel/arch/x86_64 test-iso-uefi
       - name: Upload serial logs and screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,5 +111,8 @@ jobs:
             kernel/arch/x86_64/qemu-desktop.log
             kernel/arch/x86_64/qemu-bios.log
             kernel/arch/x86_64/qemu-iso.log
+            kernel/arch/x86_64/qemu-hda.log
+            kernel/arch/x86_64/qemu-usb.log
+            kernel/arch/x86_64/qemu-uefi.log
             docs/screenshot-*.png
           if-no-files-found: warn

@@ -1,4 +1,4 @@
-.PHONY: build run test test-desktop boot-image test-bios iso test-iso clean
+.PHONY: build run test test-desktop test-hda test-usb boot-image test-bios iso test-iso test-iso-uefi clean
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
 build:
@@ -18,6 +18,10 @@ test: qemu-kernel
 	grep -q "ParsaOS x86_64: hello" qemu.log && grep -q "tick 3" qemu.log && echo "x86_64 test PASS"
 test-desktop: qemu-kernel
 	python3 desktop_test.py
+test-hda: qemu-kernel
+	python3 hda_test.py
+test-usb: qemu-kernel
+	python3 usb_test.py
 # Milestone 29: bare-metal boot — BIOS disk image (own MBR + stage2
 # loader, VBE framebuffer, multiboot info) and GRUB multiboot ISO.
 boot-image: build
@@ -28,5 +32,7 @@ iso: build
 	sh ../../../tools/make_iso.sh
 test-iso: iso
 	python3 bios_test.py target/parsaos.iso
+test-iso-uefi: iso
+	python3 bios_test.py --uefi target/parsaos.iso
 clean:
 	cargo clean

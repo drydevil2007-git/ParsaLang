@@ -14,7 +14,9 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 mod desktop;
+mod hda;
 mod pe;
+mod usb;
 mod usermode;
 
 // Multiboot1 header + 32-bit entry -> long mode.
@@ -341,9 +343,12 @@ pub extern "C" fn kernel_main(mbi: u64, magic: u64) -> ! {
     }
     kprintln!("  IDT + PIC + PIT 100Hz up, waiting for ticks (hlt)");
     desktop::init(boot_fb);
+    usb::init();
+    hda::init_and_test();
     pe::run_all();
     loop {
         unsafe { asm!("hlt") };
+        usb::poll();
     }
 }
 

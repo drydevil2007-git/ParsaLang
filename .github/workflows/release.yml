@@ -21,10 +21,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-none, x86_64-unknown-none
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            lang/target
+            kernel/arch/aarch64/target
+            kernel/arch/x86_64/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - name: Install QEMU and build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld qemu-system-arm qemu-system-x86 zstd grub-pc-bin grub-common xorriso mtools
+          sudo apt-get install -y clang lld qemu-system-arm qemu-system-x86 zstd grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools ovmf
       - name: Build seeded app fixtures
         run: |
           sh tools/build_hello_elf.sh
@@ -59,12 +71,15 @@ jobs:
           make test-m28
           make test-m29
           make test-m30
-      - name: Run x86_64 QEMU tests (including bare-metal BIOS and ISO boot)
+      - name: Run x86_64 QEMU tests (desktop, PE/DLL, Win32, HDA audio, xHCI USB, BIOS/ISO/UEFI boot)
         run: |
           make -C kernel/arch/x86_64 test
           make -C kernel/arch/x86_64 test-desktop
+          make -C kernel/arch/x86_64 test-hda
+          make -C kernel/arch/x86_64 test-usb
           make -C kernel/arch/x86_64 test-bios
           make -C kernel/arch/x86_64 test-iso
+          make -C kernel/arch/x86_64 test-iso-uefi
       - name: Assemble release artifacts
         run: |
           set -eu
@@ -76,7 +91,10 @@ jobs:
           cp kernel/arch/x86_64/target/parsaos.iso "dist/parsalang-${TAG}-x86_64.iso"
           cp kernel/arch/x86_64/qemu-bios.log "dist/parsalang-${TAG}-x86_64-bios.log"
           cp kernel/arch/x86_64/qemu-iso.log "dist/parsalang-${TAG}-x86_64-iso.log"
-          for shot in docs/screenshot-m26.png docs/screenshot-m27.png docs/screenshot-m28.png docs/screenshot-m29.png docs/screenshot-m29-bios.png docs/screenshot-m29-iso.png docs/screenshot-m30.png; do
+          cp kernel/arch/x86_64/qemu-hda.log "dist/parsalang-${TAG}-x86_64-hda.log"
+          cp kernel/arch/x86_64/qemu-usb.log "dist/parsalang-${TAG}-x86_64-usb.log"
+          cp kernel/arch/x86_64/qemu-uefi.log "dist/parsalang-${TAG}-x86_64-uefi.log"
+          for shot in docs/screenshot-m26.png docs/screenshot-m27.png docs/screenshot-m28.png docs/screenshot-m29.png docs/screenshot-m29-bios.png docs/screenshot-m29-iso.png docs/screenshot-m29-uefi.png docs/screenshot-m30.png; do
             if [ -f "$shot" ]; then
               cp "$shot" "dist/parsalang-${TAG}-$(basename "$shot")"
             fi

@@ -174,3 +174,20 @@ as the script's first argument to write it somewhere else.
 2. Persian-first where it matters: keyboard, text shaping, RTL done right.
 3. Small, checkable milestones; every step verified in QEMU before moving on.
 4. Apps written in our own language, designed for this OS.
+
+## Releases
+
+Tagged releases are built and published by the `ParsaLang Release` workflow
+(`.github/workflows/release.yml`): it runs the full test suite, then attaches
+the aarch64 and x86_64 kernels, the x86_64 BIOS disk image and GRUB ISO, boot
+logs, test screenshots and `SHA256SUMS` to the GitHub release. Release notes
+for the current version live in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md).
+
+## Contributing and roadmap
+
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the
+layout, requirements, build/test commands and PR process, and
+[`ROADMAP.md`](ROADMAP.md) for what is still open (real hardware, deeper
+Linux/Windows compatibility, ParsaLang next steps, community and App
+Store/update follow-ups). Bug and feature reports can use the GitHub issue
+templates.

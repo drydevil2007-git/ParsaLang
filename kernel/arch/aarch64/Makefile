@@ -5,7 +5,10 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 all: build
 
 build:
+	@if [ ! -f ../../../apps/hello-linux/hello.elf ]; then sh ../../../tools/build_hello_elf.sh; fi
 	@if [ ! -f ../../../apps/hello-dyn/hello-dyn.elf ] || [ ! -f ../../../apps/hello-dyn/libparsa.so ] || [ ! -f ../../../apps/hello-dyn/libparsa-base.so ]; then sh ../../../tools/build_hello_dyn.sh; fi
+	@if [ ! -f ../../../apps/packages/hello-parsa.deb ] || [ ! -f ../../../apps/packages/parsa-runtime_1.0_all.deb ]; then python3 ../../../tools/build_sample_packages.py; fi
+	@if [ ! -f ../../../apps/licenses/parsa-dongle.lic ] || [ ! -f ../../../apps/licenses/parsa-dongle-bad.lic ]; then python3 ../../../tools/build_licenses.py; fi
 	cargo build --release
 
 run: build

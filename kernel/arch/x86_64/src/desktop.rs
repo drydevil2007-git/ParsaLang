@@ -13,6 +13,10 @@ pub(crate) const W: usize = 1280;
 pub(crate) const H: usize = 720;
 static FB: AtomicUsize = AtomicUsize::new(0);
 static PITCH: AtomicUsize = AtomicUsize::new(W * 4);
+// Logical 1280x720 desktop is centered in larger VBE/multiboot
+// framebuffers (e.g. 1280x1024 or 1920x1080 on real PC BIOSes).
+static OFF_X: AtomicUsize = AtomicUsize::new(0);
+static OFF_Y: AtomicUsize = AtomicUsize::new(0);
 
 /// Framebuffer handed over by the multiboot loader (real-PC boot).
 #[derive(Clone, Copy)]
@@ -322,14 +326,18 @@ fn vbe_read(index: u16) -> u16 {
 fn pixel(x: usize, y: usize, rgb: u32) {
     let fb = FB.load(Ordering::Relaxed);
     if fb != 0 && x < W && y < H {
-        unsafe { *((fb + y * PITCH.load(Ordering::Relaxed) + x * 4) as *mut u32) = rgb };
+        let px = x + OFF_X.load(Ordering::Relaxed);
+        let py = y + OFF_Y.load(Ordering::Relaxed);
+        unsafe { *((fb + py * PITCH.load(Ordering::Relaxed) + px * 4) as *mut u32) = rgb };
     }
 }
 fn blend(x: usize, y: usize, rgb: u32, alpha: u32) {
     let fb = FB.load(Ordering::Relaxed);
     if fb == 0 || x >= W || y >= H { return; }
     unsafe {
-        let p = (fb + y * PITCH.load(Ordering::Relaxed) + x * 4) as *mut u32;
+        let px = x + OFF_X.load(Ordering::Relaxed);
+        let py = y + OFF_Y.load(Ordering::Relaxed);
+        let p = (fb + py * PITCH.load(Ordering::Relaxed) + px * 4) as *mut u32;
         let bg = *p;
         let mix = |s: u32, d: u32| (s * alpha + d * (255 - alpha)) / 255;
         *p = (mix(rgb >> 16 & 255, bg >> 16 & 255) << 16)
@@ -483,14 +491,29 @@ impl core::ops::Deref for LineBuf {
 }
 impl LineBuf { fn clear(&mut self) { self.len = 0; } }
 
+/// Fill the whole hardware framebuffer with the wallpaper base colour
+/// so letterbox bars around the centered 1280x720 desktop are clean.
+fn clear_fb(fb: &BootFb) {
+    for y in 0..fb.height {
+        let row = fb.addr + y * fb.pitch;
+        for x in 0..fb.width {
+            unsafe { *((row + x * 4) as *mut u32) = 0x05070F };
+        }
+    }
+}
+
 pub(crate) fn init(boot_fb: Option<BootFb>) {
     if let Some(fb) = boot_fb {
         FB.store(fb.addr, Ordering::Relaxed);
         PITCH.store(fb.pitch, Ordering::Relaxed);
+        OFF_X.store((fb.width - W) / 2, Ordering::Relaxed);
+        OFF_Y.store((fb.height - H) / 2, Ordering::Relaxed);
+        clear_fb(&fb);
         draw_desktop();
         kprintln!(
-            "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer {:#x} pitch {}, {}x{}, PS/2 keyboard)",
-            fb.addr, fb.pitch, fb.width, fb.height
+            "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer {:#x} pitch {}, {}x{}, offset +{},+{}, PS/2 keyboard)",
+            fb.addr, fb.pitch, fb.width, fb.height,
+            OFF_X.load(Ordering::Relaxed), OFF_Y.load(Ordering::Relaxed)
         );
         return;
     }
@@ -520,6 +543,8 @@ pub(crate) fn init(boot_fb: Option<BootFb>) {
     vbe_write(4, 0x41);         // enable + LFB
     FB.store(lfb as usize, Ordering::Relaxed);
     PITCH.store(W * 4, Ordering::Relaxed);
+    OFF_X.store(0, Ordering::Relaxed);
+    OFF_Y.store(0, Ordering::Relaxed);
     draw_desktop();
     kprintln!("[desktop] x86_64 glass desktop ready 1280x720 (PS/2 keyboard, Alt+Shift EN/FA)");
 }

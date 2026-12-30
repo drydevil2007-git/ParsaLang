@@ -22,8 +22,17 @@ SOCK = "/tmp/parsaos-qmp-x86-usb.sock"
 
 class Qmp:
     def __init__(self, path):
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.connect(path)
+        deadline = time.time() + 10.0
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX)
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                self.sock.close()
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.05)
         self.sock.settimeout(10)
         self.buf = b""
         self._read()

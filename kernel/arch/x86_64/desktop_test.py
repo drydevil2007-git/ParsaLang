@@ -35,11 +35,19 @@ from screenshot import ppm_to_png  # noqa: E402
 
 class Qmp:
     def __init__(self, path):
-        if hasattr(socket, "AF_UNIX"):
-            self.sock = socket.socket(socket.AF_UNIX)
-            self.sock.connect(path)
-        else:
+        if not hasattr(socket, "AF_UNIX"):
             raise RuntimeError("no AF_UNIX")
+        deadline = time.time() + 10.0
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX)
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                self.sock.close()
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.05)
         self.sock.settimeout(10)
         self.buf = b""
         self._read()

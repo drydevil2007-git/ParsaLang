@@ -152,6 +152,7 @@ pub(crate) fn sched_spawn_inner(
     tpidr_el0: u64,
     uart: &mut Uart,
 ) -> bool {
+    let _ = reap_dead_tasks();
     // Guard frame + stack frames, must come out contiguous.
     let mut guard = 0usize;
     for i in 0..=TASK_STACK_FRAMES {
@@ -160,11 +161,18 @@ pub(crate) fn sched_spawn_inner(
                 if i == 0 {
                     guard = pa;
                 } else if pa != guard + i * PAGE_SIZE {
+                    unsafe {
+                        free_stack_frames(guard, i);
+                        frame_free(pa);
+                    }
                     let _ = writeln!(uart, "  sched: stack frames for {} not contiguous", name);
                     return false;
                 }
             }
             None => {
+                if guard != 0 {
+                    unsafe { free_stack_frames(guard, i) };
+                }
                 let _ = writeln!(uart, "  sched: out of frames spawning {}", name);
                 return false;
             }
@@ -218,8 +226,43 @@ pub(crate) fn sched_spawn_inner(
             }
         }
     }
+    unsafe { free_stack_frames(guard, TASK_STACK_FRAMES + 1) };
     let _ = writeln!(uart, "  sched: task table full spawning {}", name);
     false
+}
+
+/// Free the guard + stack frames of a dead task. Call only from a
+/// context that is not running on that stack (shell/reap path).
+unsafe fn free_stack_frames(guard_base: usize, count: usize) {
+    for i in 0..count {
+        frame_free(guard_base + i * PAGE_SIZE);
+    }
+}
+
+/// Reclaim task stacks of terminated tasks. sched_terminate_current
+/// and sched_kill_pid only clear `used` (the dying task is still on
+/// its own stack at that moment); the shell's reap path or the next
+/// spawn calls this to return those 17 frames to the allocator so
+/// repeated Linux ELF runs don't leak kernel stacks or fragment the
+/// physical frame bitmap.
+pub(crate) fn reap_dead_tasks() -> usize {
+    unsafe {
+        let tasks = &raw mut TASKS;
+        let cur = SCHED_CURRENT;
+        let mut n = 0;
+        for i in 0..MAX_TASKS {
+            if i == cur {
+                continue;
+            }
+            let t = &mut (*tasks)[i];
+            if !t.used && t.guard_base != 0 {
+                free_stack_frames(t.guard_base, TASK_STACK_FRAMES + 1);
+                *t = Task::EMPTY;
+                n += 1;
+            }
+        }
+        n
+    }
 }
 
 /// Register the boot context as the idle task and spawn A/B/C.

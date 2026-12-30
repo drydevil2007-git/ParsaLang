@@ -146,7 +146,7 @@ def main():
     print(log2, end="")
 
     checks1 = [
-        "ramfs: 32 files seeded",
+        "ramfs: 33 files seeded",
         "[shell] hello-parsa 1.0 [available] (Demos) - Hello Parsa",
         "[shell] [store] 4 apps, 0 installed",
         "[shell] hello-parsa - Hello Parsa",
@@ -180,10 +180,10 @@ def main():
         "[shell] [update] active update from 0.22 (rollback available: 4 files, 3 backed up)",
         "[shell] [update] apply failed: /var/cache/parsa/updates/parsaos-0.24-tampered.pupd: payload checksum mismatch",
         "[shell] [update] apply failed: /var/cache/parsa/updates/parsaos-0.24-badsig.pupd: signature verification failed",
-        "synced 42 files (",
+        "synced 43 files (",
     ]
     checks2 = [
-        "pfs: loaded 42 files (",
+        "pfs: loaded 43 files (",
         "[shell] hello-parsa-xz 1.0 [installed] (Demos) - Hello Parsa XZ",
         "[shell] hello-tar 1.0 [installed] (Demos) - Hello Tarball",
         "[shell] parsa-runtime 1.0 [installed] (Libraries) - ParsaLang Runtime",

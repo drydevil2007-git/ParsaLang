@@ -63,22 +63,30 @@ def main():
         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait",
         "-no-reboot", "-kernel", KERNEL,
     ])
-    try:
-        deadline = time.time() + 20.0
-        while time.time() < deadline:
+    def wait_log(substr, timeout=20.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
             if os.path.exists(LOG):
                 with open(LOG, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-                if "[usb] HID keyboard ready" in text and "glass desktop ready" in text:
-                    break
-            time.sleep(0.2)
-        time.sleep(0.8)
+                    if substr in f.read():
+                        return True
+            time.sleep(0.1)
+        return False
+
+    try:
+        wait_log("[usb] HID keyboard ready")
+        wait_log("glass desktop ready")
         q = Qmp(SOCK)
-        for k in ("h", "i"):
+        wait_log('CreateWindowExW "WinApp Demo"')
+        time.sleep(0.3)
+        for k in ("h", "i", "ret"):
             q.sendkey(k)
-        time.sleep(1.2)
-        q.sendkey("ret")
-        time.sleep(1.5)
+        wait_log('CreateWindowExW "ParsaOS Win32 Demo"')
+        time.sleep(0.3)
+        for k in ("h", "i", "ret"):
+            q.sendkey(k)
+        wait_log("[pe] wingui.exe exited with code 0", 10)
+        time.sleep(0.3)
         q.execute("quit")
         time.sleep(0.5)
         proc.wait(timeout=10)
@@ -103,6 +111,10 @@ def main():
         "[usb] HID keyboard ready: EP0x81 IN, mps 8, interval 7 ms (boot protocol)",
         "[usb] key usage 0x0b -> 0x68",
         "[usb] key usage 0x0c -> 0x69",
+        "[win32] winapp: VirtualAlloc ok",
+        "[win32] winapp: WndProc got WM_CHAR",
+        "[win32] WndProc returned 119",
+        "[pe] winapp.exe exited with code 0",
         "[win32] TextOutW",
         "[win32] PostQuitMessage(0)",
         "[pe] wingui.exe exited with code 0",

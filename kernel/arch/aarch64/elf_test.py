@@ -11,6 +11,8 @@ asserts on the serial log:
     exits with code 7, reported by the shell; output lines are
     drained into the terminal scrollback ([shell] prefix) as well
     as raw on serial
+  - `run /fs.elf` (writable-fs/pipe syscall fixture) passes its
+    checks and exits with code 9
   - `run /samples/app.elf` (header-only sample) fails cleanly
   - a second `run /hello.elf` works too (frames reaped, no leak),
     and the shell is still alive afterwards
@@ -61,6 +63,8 @@ def main():
         command("run /hello.elf world", wait=3.0)
         command("run /samples/app.elf", wait=1.5)
         command("run /hello.elf", wait=3.0)
+        command("file /fs.elf")
+        command("run /fs.elf", wait=3.5)
         command("echo shell-alive-after-elf")
         time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
@@ -80,7 +84,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 32 files seeded",
+        "ramfs: 33 files seeded",
         # file detection sees the real ELF
         "[shell] /hello.elf (",
         "[shell]   ELF 64-bit little-endian executable (aarch64)",
@@ -118,6 +122,22 @@ def main():
         "[hello-elf] getpid=101",
         "[linux] pid 101 exit_group(7)",
         "[linux] pid 101 reaped (",
+        # writable-fs/pipe fixture: /fs.elf
+        "[shell] /fs.elf (",
+        "[fs-elf] Linux filesystem syscall fixture",
+        "[fs-elf] mkdirat ok",
+        "[fs-elf] openat/read/lseek/fstat/newfstatat ok",
+        "[fs-elf] O_APPEND+ftruncate ok",
+        "[fs-elf] openat dir + getdents64 ok",
+        "[fs-elf] renameat + faccessat ok",
+        "[fs-elf] pipe2/dup/dup3/fcntl ok",
+        "[fs-elf] nested dir + unlinkat ok",
+        "[fs-elf] nanosleep ok",
+        "[fs-elf] all checks passed, exit_group(9)",
+        "[linux] pid 102 exit_group(9)",
+        "[linux] /fs.elf exited with code 9",
+        "[shell] [exit code 9]",
+        "[linux] pid 102 reaped (",
         "[shell] shell-alive-after-elf",
         "tick ",
     ]
@@ -127,6 +147,9 @@ def main():
     if "[hello-elf] FAIL" in log:
         failed.append("hello-elf reported FAIL")
         print("FAIL hello-elf reported FAIL")
+    if "[fs-elf] FAIL" in log:
+        failed.append("fs-elf reported FAIL")
+        print("FAIL fs-elf reported FAIL")
     if log.count("[linux] unimplemented syscall 9999") != 2:
         failed.append("ENOSYS log count != 2 (once per run)")
         print("FAIL ENOSYS log count != 2 (once per run)")

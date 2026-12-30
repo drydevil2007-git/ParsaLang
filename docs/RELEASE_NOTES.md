@@ -1,3 +1,75 @@
+# ParsaLang v0.24.0
+
+Follow-up release focused on the remaining real-hardware paths and deeper
+Linux/Windows application compatibility on top of v0.23.0.
+
+## Highlights
+
+- **x86_64 real-hardware audio (Intel HDA)** — `kernel/arch/x86_64/src/hda.rs`
+  discovers the HDA PCI controller (BIOS BAR or self-assigned 0xFEBC0000),
+  resets it, walks the codec node tree (AFG/DAC/pin), unmutes/maxes amps,
+  configures a stereo S16 44.1 kHz output stream and plays a 440 Hz boot
+  self-test through a 128-byte-aligned BDL. Verified by `make -C
+  kernel/arch/x86_64 test-hda` (WAV frame count, peak and zero-crossing
+  checks).
+- **x86_64 xHCI USB keyboard** — `kernel/arch/x86_64/src/usb.rs` discovers
+  the xHCI controller on PCI, sizes/assigns the 64-bit BAR, resets the
+  port, addresses the device, reads descriptors, switches a HID keyboard
+  to boot protocol, submits interrupt-IN TRBs and feeds decoded usages into
+  the desktop key queue (PS/2 and USB both work). Verified by `make -C
+  kernel/arch/x86_64 test-usb` with `qemu-xhci` + `usb-kbd` typing into
+  the Win32 window.
+- **UEFI PC boot path** — the GRUB multiboot ISO now loads `all_video` and
+  sets `gfxmode`/`gfxpayload`, so it boots under OVMF/UEFI as well as BIOS;
+  the kernel also falls back to its own Bochs VBE mode setup when firmware
+  provides no multiboot framebuffer info. Verified by `make -C
+  kernel/arch/x86_64 test-iso-uefi` (`docs/screenshot-m29-uefi.png`).
+- **Deeper Windows PE compatibility** — ordinal imports, forwarded exports
+  resolved at load time, real `WndProc` dispatch through a generated
+  ring-3 callback-return stub (`DispatchMessageW` invokes the class
+  WndProc with HWND/msg/wparam/lparam), `RegisterClassExA/W`,
+  `CreateWindowExA`, `DefWindowProcA`, `GetModuleHandleA`,
+  `LoadLibraryA/W`, `GetProcAddress`, `VirtualAlloc`/`VirtualFree`,
+  `HeapAlloc`/`HeapFree`/`GetProcessHeap`, `CreateFileA/W`,
+  `WriteFile`/`ReadFile`/`CloseHandle` (in-memory file store),
+  `GetCommandLineA`, `GetModuleFileNameA`, `SetWindowTextA`, `MessageBoxA`,
+  `lstrlenA`, `GetLastError`/`SetLastError` and process/thread IDs. New
+  `winlib.dll` (named, ordinal-only and forwarded exports) and `winapp.exe`
+  fixtures exercise them and exit 0.
+- **Deeper Linux compatibility** — writable ramfs and a fuller fd layer:
+  `openat` create/trunc/append/exclusive/directory, file and pipe
+  read/write, `mkdirat`/`unlinkat`/`renameat`/`faccessat`/`newfstatat`/
+  `getdents64`, `ftruncate`, `dup`/`dup3`, `fcntl`, `pipe2`, and
+  busy-wait `nanosleep`/`clock_nanosleep`; ramfs now tracks explicit
+  directories and deep paths, and terminated task stacks are reclaimed so
+  repeated ELF runs do not leak or fragment physical frames. New
+  freestanding fixture `apps/hello-linux/fs.c` -> `/fs.elf` verifies the
+  whole surface in `make test-elf` and exits 9.
+- **CI reliability** — required `build-test` check on `main`, Cargo
+  registry/build caches, and the HDA/USB/BIOS/ISO/UEFI tests wired into
+  both CI and the release workflow with log/screenshot artifacts.
+
+## Release artifacts
+
+Built by the `ParsaLang Release` workflow for tag `v0.24.0`:
+`parsalang-v0.24.0-aarch64-kernel`, `parsalang-v0.24.0-x86_64-kernel`,
+`parsalang-v0.24.0-x86_64-bios.img`, `parsalang-v0.24.0-x86_64.iso`,
+serial logs (`-bios.log`, `-iso.log`, `-uefi.log`, `-hda.log`, `-usb.log`),
+screenshots (`-screenshot-m26.png` ... `-screenshot-m29-uefi.png`,
+`-screenshot-m30.png`) and `SHA256SUMS`.
+
+## Honest limits
+
+- HDA audio, xHCI USB and the BIOS/UEFI boot paths are verified against
+  QEMU hardware models, not physical machines yet.
+- Linux still runs one ELF process at a time (no fork/clone/execve/wait4,
+  signals or sockets); Windows still lacks TLS, DllMain and multiple
+  concurrent apps.
+- Earlier v0.23.0 limits remain (no DHCP/TLS network, local App Store
+  catalog, demo signing keys, raster PDF pages).
+
+---
+
 # ParsaLang v0.23.0
 
 ParsaLang is the public home of the **ParsaOS** desktop operating system

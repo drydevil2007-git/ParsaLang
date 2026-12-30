@@ -10,9 +10,10 @@ protected-mode entry). Pass an `.iso` path to boot the GRUB multiboot
 ISO instead (`tools/make_iso.sh`, built in CI).
 
 Asserts serial evidence: multiboot framebuffer 1280x720x32 from the
-loader, desktop ready from the framebuffer (not Bochs VBE ports), PE
-apps running, typed `hi` reaching the Win32 window over PS/2, ticks
-continuing. Saves docs/screenshot-m29-bios.png (or the given output path).
+loader (UEFI also accepts the kernel's Bochs VBE fallback when GOP
+gives no multiboot framebuffer info), desktop ready from the
+framebuffer, PE apps running, typed `hi` reaching the Win32 window over
+PS/2, ticks continuing. Saves docs/screenshot-m29-bios.png (or the given output path).
 """
 import json
 import os
@@ -127,23 +128,33 @@ def main():
         "-serial", f"file:{log}", "-qmp", f"unix:{SOCK},server,nowait",
         "-no-reboot",
     ] + machine_args + fw_args + drive_args)
-    try:
-        deadline = time.time() + 20.0
-        while time.time() < deadline:
+    def wait_log(substr, timeout=30.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
             if os.path.exists(log):
                 with open(log, encoding="utf-8", errors="replace") as f:
-                    if "glass desktop ready" in f.read():
-                        break
-            time.sleep(0.2)
-        time.sleep(0.6)
+                    if substr in f.read():
+                        return True
+            time.sleep(0.1)
+        return False
+
+    try:
+        wait_log("glass desktop ready")
         q = Qmp(SOCK)
+        wait_log('CreateWindowExW "WinApp Demo"')
+        time.sleep(0.3)
+        for k in ("h", "i", "ret"):
+            q.sendkey(k)
+        wait_log('CreateWindowExW "ParsaOS Win32 Demo"')
+        time.sleep(0.3)
         for k in ("h", "i"):
             q.sendkey(k)
         time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
         time.sleep(0.5)
         q.sendkey("ret")
-        time.sleep(1.5)
+        wait_log("[pe] wingui.exe exited with code 0", 10)
+        time.sleep(0.3)
         q.execute("quit")
         time.sleep(0.5)
         proc.wait(timeout=10)
@@ -159,12 +170,18 @@ def main():
     print(text, end="")
     checks = [
         "ParsaOS x86_64: hello",
-        "boot: multiboot framebuffer 1280x720x32",
-        "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer",
-        "[pe] loaded DLL parsa_ui.dll at 0x1a0000000 (preferred 0x1b0000000, 1 DIR64 relocs, 1 imports, 1 exports)",
+        "[pe] loaded DLL parsa_ui.dll at 0x1a0000000 (preferred 0x1b0000000, 1 DIR64 relocs, 1 imports, 1 exports, 0 forwarded)",
         "[win32] Hello from a Windows EXE on ParsaOS!",
         "[pe] hello.exe exited with code 42",
         "-> process killed (user isolation OK)",
+        "[win32] winapp: VirtualAlloc ok",
+        "[win32] winapp: HeapAlloc ok",
+        "[win32] win32 file data",
+        "[win32] winapp: forwarded export works",
+        "[win32] DispatchMessageW hwnd 1 msg 0x102 wp 0x68 lp 0x1 -> WndProc 0x140001000",
+        "[win32] winapp: WndProc got WM_CHAR",
+        "[win32] WndProc returned 119",
+        "[pe] winapp.exe exited with code 0",
         "[pe] wingui.exe loaded at 0x140000000 for ring 3",
         "[win32] CreateWindowExW \"ParsaOS Win32 Demo\" at 340,120 560x320 -> hwnd 1",
         "[win32] TextOutW hdc=1 x=0 y=24 \"hi\"",
@@ -175,6 +192,16 @@ def main():
     failed = [c for c in checks if c not in text]
     for c in checks:
         print(f"{'ok  ' if c in text else 'FAIL'} {c}")
+    boot_fb = ("boot: multiboot framebuffer 1280x720x32" in text and
+               "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer" in text)
+    vbe_fb = ("bochs vbe id" in text and
+              "[desktop] x86_64 glass desktop ready 1280x720" in text)
+    fb_ok = (boot_fb or vbe_fb) if uefi else boot_fb
+    fb_label = ("boot framebuffer 1280x720x32 (multiboot or Bochs VBE fallback)"
+                if uefi else "boot: multiboot framebuffer 1280x720x32 + desktop from framebuffer")
+    print(f"{'ok  ' if fb_ok else 'FAIL'} {fb_label}")
+    if not fb_ok:
+        failed.append(fb_label)
     if failed or (w, h) != (1280, 720):
         print(f"x86 bare-metal boot test: FAIL ({len(failed)} checks, screenshot {w}x{h})")
         sys.exit(1)

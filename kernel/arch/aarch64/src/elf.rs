@@ -59,14 +59,17 @@
 //! Syscalls: svc with the Linux aarch64 number in x8, dispatched
 //! here when the current task's profile is PROFILE_LINUX (sched.rs).
 //! Implemented: read/write (stdout/stderr -> UART + terminal buffer,
-//! stdin EOF, ramfs files via openat), openat (read-only ramfs),
-//! close, fstat, lseek, ioctl(-ENOTTY), brk, mmap/munmap/mprotect
-//! (anonymous, W^X), madvise (no-op), uname, getpid/gettid/getuid/...,
-//! sched_yield, clock_gettime, getrandom, set_tid_address,
-//! rt_sigaction/rt_sigprocmask (accepted, no signals yet),
-//! prlimit64, getcwd, readv/writev, exit/exit_group. Anything else
-//! (fork/clone/execve/wait4 included) returns -ENOSYS and is logged
-//! once per number, so the next syscall to implement is always
+//! stdin EOF, ramfs files, pipes), openat (ramfs read/write/create/
+//! trunc/append/directory), close, fstat/newfstatat/faccessat,
+//! lseek, getdents64, mkdirat/unlinkat/renameat, ftruncate, dup/dup3,
+//! fcntl (F_DUPFD/F_GETFD/F_SETFD/F_GETFL/F_SETFL), pipe2, ioctl
+//! (-ENOTTY), brk, mmap/munmap/mprotect (anonymous, W^X), madvise
+//! (no-op), uname, getpid/gettid/getuid/..., sched_yield,
+//! clock_gettime, nanosleep/clock_nanosleep, getrandom,
+//! set_tid_address, rt_sigaction/rt_sigprocmask (accepted, no signals
+//! yet), prlimit64, getcwd, readv/writev, exit/exit_group. Anything
+//! else (fork/clone/execve/wait4 included) returns -ENOSYS and is
+//! logged once per number, so the next syscall to implement is always
 //! visible in the serial log.
 //!
 //! One Linux process at a time: the shell `run` command spawns it
@@ -107,15 +110,36 @@ const ENOMEM: i64 = -12;
 const EFAULT: i64 = -14;
 const EINVAL: i64 = -22;
 const ENOTTY: i64 = -25;
-const EROFS: i64 = -30;
+const EMFILE: i64 = -24;
 const ESPIPE: i64 = -29;
 const ENOSYS: i64 = -38;
 const ENODEV: i64 = -19;
+const EEXIST: i64 = -17;
+const ENOTDIR: i64 = -20;
+const EISDIR: i64 = -21;
+const ENOTEMPTY: i64 = -39;
 
+#[derive(Clone)]
 struct OpenFile {
     path: String,
     pos: usize,
+    kind: u8, // 0 = read-only file, 1 = writable file, 2 = directory, 3 = pipe read, 4 = pipe write
+    pipe: usize,
+    append: bool,
 }
+
+struct Pipe {
+    data: Vec<u8>,
+}
+
+const FD_FILE_RO: u8 = 0;
+const FD_FILE_RW: u8 = 1;
+const FD_DIR: u8 = 2;
+const FD_PIPE_RD: u8 = 3;
+const FD_PIPE_WR: u8 = 4;
+const AT_FDCWD: u64 = (-100i64) as u64;
+const AT_REMOVEDIR: u64 = 0x200;
+const AT_EMPTY_PATH: u64 = 0x1000;
 
 struct LinuxProc {
     pid: u64,
@@ -135,6 +159,7 @@ struct LinuxProc {
     stdin: Vec<u8>,
     stdin_pos: usize,
     fds: Vec<Option<OpenFile>>, // index = fd - 3
+    pipes: Vec<Pipe>,
     enosys_logged: Vec<u64>,
     rng: u64,
 }
@@ -613,6 +638,7 @@ fn load_and_spawn(
             stdin: Vec::new(),
             stdin_pos: 0,
             fds: Vec::new(),
+            pipes: Vec::new(),
             enosys_logged: Vec::new(),
             rng: cntvct() ^ (pid << 32) ^ 0x9e37_79b9_7f4a_7c15,
         });
@@ -799,6 +825,7 @@ pub(crate) fn is_done() -> Option<(i64, bool)> {
 /// Free every frame the process owned and clear the slot, so the
 /// next `run` starts clean (and repeated runs do not leak).
 pub(crate) fn reap() {
+    let _ = crate::sched::reap_dead_tasks();
     if let Some(p) = unsafe { (*(&raw mut LINUX)).take() } {
         let n = p.frames.len();
         for pa in p.frames {
@@ -850,42 +877,83 @@ fn copy_cstr(va: u64, max: usize) -> Option<String> {
 }
 
 fn linux_write(fd: u64, ptr: u64, len: u64) -> i64 {
-    if fd != 1 && fd != 2 {
-        // ramfs files are read-only; anything else is not open.
-        let is_open = proc().map_or(false, |p| {
-            fd >= 3 && p.fds.get((fd - 3) as usize).map_or(false, |f| f.is_some())
-        });
-        return if is_open { EROFS } else { EBADF };
-    }
-    let mut done = 0u64;
-    let mut chunk = [0u8; 1024];
-    while done < len {
-        let n = core::cmp::min(chunk.len() as u64, len - done) as usize;
-        if !copy_from_user(&mut chunk[..n], ptr + done) {
-            return if done > 0 { done as i64 } else { EFAULT };
-        }
-        let uart = Uart;
-        for &b in &chunk[..n] {
-            if b == b'\n' {
-                uart.putc(b'\r');
+    if fd == 1 || fd == 2 {
+        let mut done = 0u64;
+        let mut chunk = [0u8; 1024];
+        while done < len {
+            let n = core::cmp::min(chunk.len() as u64, len - done) as usize;
+            if !copy_from_user(&mut chunk[..n], ptr + done) {
+                return if done > 0 { done as i64 } else { EFAULT };
             }
-            uart.putc(b);
-        }
-        if let Some(p) = proc() {
-            if p.output.len() < LINUX_OUTPUT_CAP {
-                let take = core::cmp::min(n, LINUX_OUTPUT_CAP - p.output.len());
-                p.output.extend_from_slice(&chunk[..take]);
+            let uart = Uart;
+            for &b in &chunk[..n] {
+                if b == b'\n' {
+                    uart.putc(b'\r');
+                }
+                uart.putc(b);
             }
+            if let Some(p) = proc() {
+                if p.output.len() < LINUX_OUTPUT_CAP {
+                    let take = core::cmp::min(n, LINUX_OUTPUT_CAP - p.output.len());
+                    p.output.extend_from_slice(&chunk[..take]);
+                }
+            }
+            done += n as u64;
         }
-        done += n as u64;
+        return len as i64;
     }
-    len as i64
+    if fd < 3 {
+        return EBADF;
+    }
+    let (kind, path, pos, pipe, append) = match proc().and_then(|p| {
+        p.fds
+            .get((fd - 3) as usize)
+            .and_then(|f| f.as_ref())
+            .map(|f| (f.kind, f.path.clone(), f.pos, f.pipe, f.append))
+    }) {
+        Some(v) => v,
+        None => return EBADF,
+    };
+    if len > 64 * 1024 {
+        return EINVAL;
+    }
+    let mut data = alloc::vec![0u8; len as usize];
+    if len > 0 && !copy_from_user(&mut data, ptr) {
+        return EFAULT;
+    }
+    match kind {
+        FD_FILE_RW => {
+            let fs = crate::ramfs::ramfs();
+            let mut file = fs.read(&path).map(|b| b.to_vec()).unwrap_or_default();
+            let at = if append { file.len() } else { pos.min(file.len()) };
+            let end = at + data.len();
+            if end > file.len() {
+                file.resize(end, 0);
+            }
+            file[at..end].copy_from_slice(&data);
+            fs.put(&path, &file);
+            if let Some(p) = proc() {
+                if let Some(Some(f)) = p.fds.get_mut((fd - 3) as usize) {
+                    f.pos = end;
+                }
+            }
+            len as i64
+        }
+        FD_PIPE_WR => {
+            if let Some(p) = proc() {
+                if let Some(pl) = p.pipes.get_mut(pipe) {
+                    pl.data.extend_from_slice(&data);
+                    return len as i64;
+                }
+            }
+            EBADF
+        }
+        _ => EBADF,
+    }
 }
 
 fn linux_read(fd: u64, ptr: u64, len: u64) -> i64 {
     if fd == 0 {
-        // Stdin: buffered bytes if any were attached (none yet from
-        // the shell), otherwise EOF — never block the desktop.
         let (data, avail) = match proc() {
             Some(p) => {
                 let avail = p.stdin.len() - p.stdin_pos;
@@ -908,32 +976,84 @@ fn linux_read(fd: u64, ptr: u64, len: u64) -> i64 {
     if fd < 3 {
         return EBADF;
     }
-    let (path, pos) = match proc().and_then(|p| {
+    let (kind, path, pos, pipe) = match proc().and_then(|p| {
         p.fds
             .get((fd - 3) as usize)
             .and_then(|f| f.as_ref())
-            .map(|f| (f.path.clone(), f.pos))
+            .map(|f| (f.kind, f.path.clone(), f.pos, f.pipe))
     }) {
         Some(v) => v,
         None => return EBADF,
     };
-    let data = match crate::ramfs::ramfs().read(&path) {
-        Some(bytes) => {
-            let start = core::cmp::min(pos, bytes.len());
-            let n = core::cmp::min(len as usize, bytes.len() - start);
-            bytes[start..start + n].to_vec()
+    match kind {
+        FD_FILE_RO | FD_FILE_RW => {
+            let data = match crate::ramfs::ramfs().read(&path) {
+                Some(bytes) => {
+                    let start = core::cmp::min(pos, bytes.len());
+                    let n = core::cmp::min(len as usize, bytes.len() - start);
+                    bytes[start..start + n].to_vec()
+                }
+                None => return ENOENT,
+            };
+            if !data.is_empty() && !copy_to_user(ptr, &data) {
+                return EFAULT;
+            }
+            if let Some(p) = proc() {
+                if let Some(Some(f)) = p.fds.get_mut((fd - 3) as usize) {
+                    f.pos += data.len();
+                }
+            }
+            data.len() as i64
         }
-        None => return ENOENT,
-    };
-    if !data.is_empty() && !copy_to_user(ptr, &data) {
-        return EFAULT;
+        FD_PIPE_RD => {
+            let n = match proc() {
+                Some(p) => {
+                    let pl = &mut p.pipes[pipe];
+                    let n = core::cmp::min(len as usize, pl.data.len());
+                    let chunk: Vec<u8> = pl.data.drain(..n).collect();
+                    if !chunk.is_empty() && !copy_to_user(ptr, &chunk) {
+                        return EFAULT;
+                    }
+                    n
+                }
+                None => return EBADF,
+            };
+            n as i64
+        }
+        FD_DIR => EISDIR,
+        _ => EBADF,
     }
-    if let Some(p) = proc() {
-        if let Some(Some(f)) = p.fds.get_mut((fd - 3) as usize) {
-            f.pos += data.len();
+}
+
+fn alloc_fd(p: &mut LinuxProc, f: OpenFile) -> i64 {
+    for (i, slot) in p.fds.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = Some(f);
+            return (i + 3) as i64;
         }
     }
-    data.len() as i64
+    p.fds.push(Some(f));
+    (p.fds.len() + 2) as i64
+}
+
+fn resolve_at(dirfd: u64, raw: &str) -> Option<String> {
+    if raw.starts_with('/') {
+        return Some(crate::ramfs::normalize(raw));
+    }
+    if dirfd == AT_FDCWD {
+        return Some(crate::ramfs::normalize(&format!("/{}", raw)));
+    }
+    if dirfd >= 3 {
+        if let Some(p) = proc() {
+            if let Some(Some(f)) = p.fds.get((dirfd - 3) as usize) {
+                if f.kind == FD_DIR {
+                    let base = if f.path == "/" { String::from("/") } else { format!("{}/", f.path) };
+                    return Some(crate::ramfs::normalize(&format!("{}{}", base, raw)));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn linux_openat(dirfd: u64, path_ptr: u64, flags: u64) -> i64 {
@@ -941,30 +1061,76 @@ fn linux_openat(dirfd: u64, path_ptr: u64, flags: u64) -> i64 {
         Some(s) => s,
         None => return EFAULT,
     };
-    if flags & 0b11 != 0 {
-        return EROFS; // O_WRONLY/O_RDWR: ramfs via Linux is read-only for now
-    }
-    let path = if raw.starts_with('/') {
-        crate::ramfs::normalize(&raw)
-    } else if dirfd == (-100i64) as u64 {
-        crate::ramfs::normalize(&format!("/{}", raw)) // AT_FDCWD = ramfs root
-    } else {
-        return EBADF; // relative to a directory fd: no directories yet
+    let path = match resolve_at(dirfd, &raw) {
+        Some(p) => p,
+        None => return EBADF,
     };
-    if crate::ramfs::ramfs().read(&path).is_none() {
-        return ENOENT;
-    }
-    match proc() {
-        Some(p) => {
-            for (i, slot) in p.fds.iter_mut().enumerate() {
-                if slot.is_none() {
-                    *slot = Some(OpenFile { path, pos: 0 });
-                    return (i + 3) as i64;
-                }
-            }
-            p.fds.push(Some(OpenFile { path, pos: 0 }));
-            (p.fds.len() + 2) as i64
+    let acc = flags & 3;
+    let creat = flags & 0o100 != 0;
+    let excl = flags & 0o200 != 0;
+    let trunc = flags & 0o1000 != 0;
+    let append = flags & 0o2000 != 0;
+    let want_dir = flags & 0o200000 != 0;
+    let fs = crate::ramfs::ramfs();
+    let is_file = fs.read(&path).is_some();
+    let is_dir = fs.is_dir(&path) && !is_file;
+    if want_dir {
+        if is_file {
+            return ENOTDIR;
         }
+        if !is_dir {
+            return ENOENT;
+        }
+        return match proc() {
+            Some(p) => alloc_fd(p, OpenFile { path, pos: 0, kind: FD_DIR, pipe: 0, append: false }),
+            None => ENOSYS,
+        };
+    }
+    if acc == 0 {
+        if is_dir {
+            return match proc() {
+                Some(p) => alloc_fd(p, OpenFile { path, pos: 0, kind: FD_DIR, pipe: 0, append: false }),
+                None => ENOSYS,
+            };
+        }
+        if !is_file {
+            return ENOENT;
+        }
+        return match proc() {
+            Some(p) => alloc_fd(p, OpenFile { path, pos: 0, kind: FD_FILE_RO, pipe: 0, append: false }),
+            None => ENOSYS,
+        };
+    }
+    if is_dir {
+        return EISDIR;
+    }
+    if is_file && creat && excl {
+        return EEXIST;
+    }
+    if !is_file {
+        if !creat {
+            return ENOENT;
+        }
+        if crate::ramfs::validate_any(&path).is_err() {
+            return EINVAL;
+        }
+        fs.put(&path, b"");
+    }
+    if trunc {
+        fs.put(&path, b"");
+    }
+    let len = fs.read(&path).map(|b| b.len()).unwrap_or(0);
+    match proc() {
+        Some(p) => alloc_fd(
+            p,
+            OpenFile {
+                path,
+                pos: if append { len } else { 0 },
+                kind: FD_FILE_RW,
+                pipe: 0,
+                append,
+            },
+        ),
         None => ENOSYS,
     }
 }
@@ -975,31 +1141,359 @@ fn linux_fstat(fd: u64, buf: u64) -> i64 {
     let (mode, size): (u32, u64) = if fd <= 2 {
         (0o020666, 0) // S_IFCHR | 0666: the terminal
     } else {
-        let path = match proc().and_then(|p| {
+        let (kind, path, pipe) = match proc().and_then(|p| {
             p.fds
                 .get((fd - 3) as usize)
                 .and_then(|f| f.as_ref())
-                .map(|f| f.path.clone())
+                .map(|f| (f.kind, f.path.clone(), f.pipe))
         }) {
             Some(v) => v,
             None => return EBADF,
         };
-        let size = crate::ramfs::ramfs()
-            .read(&path)
-            .map(|b| b.len() as u64)
-            .unwrap_or(0);
-        (0o100444, size) // S_IFREG | 0444
+        match kind {
+            FD_DIR => (0o040755, 0),
+            FD_PIPE_RD | FD_PIPE_WR => {
+                let n = proc().map_or(0, |p| p.pipes.get(pipe).map_or(0, |pl| pl.data.len()));
+                (0o010600, n as u64)
+            }
+            FD_FILE_RW => {
+                let size = crate::ramfs::ramfs().read(&path).map(|b| b.len() as u64).unwrap_or(0);
+                (0o100644, size)
+            }
+            _ => {
+                let size = crate::ramfs::ramfs().read(&path).map(|b| b.len() as u64).unwrap_or(0);
+                (0o100444, size)
+            }
+        }
     };
-    st[0..8].copy_from_slice(&1u64.to_le_bytes()); // st_dev
-    st[8..16].copy_from_slice(&(fd + 1).to_le_bytes()); // st_ino
-    st[16..20].copy_from_slice(&mode.to_le_bytes()); // st_mode
-    st[20..24].copy_from_slice(&1u32.to_le_bytes()); // st_nlink
-    st[48..56].copy_from_slice(&size.to_le_bytes()); // st_size
-    st[56..60].copy_from_slice(&4096u32.to_le_bytes()); // st_blksize
+    st[0..8].copy_from_slice(&1u64.to_le_bytes());
+    st[8..16].copy_from_slice(&(fd + 1).to_le_bytes());
+    st[16..20].copy_from_slice(&mode.to_le_bytes());
+    st[20..24].copy_from_slice(&1u32.to_le_bytes());
+    st[48..56].copy_from_slice(&size.to_le_bytes());
+    st[56..60].copy_from_slice(&4096u32.to_le_bytes());
     if copy_to_user(buf, &st) {
         0
     } else {
         EFAULT
+    }
+}
+
+fn linux_stat_path(path: &str, ino: u64, buf: u64) -> i64 {
+    let fs = crate::ramfs::ramfs();
+    let is_file = fs.read(path).is_some();
+    let is_dir = fs.is_dir(path) && !is_file;
+    let (mode, size): (u32, u64) = if is_file {
+        (0o100444, fs.read(path).map(|b| b.len() as u64).unwrap_or(0))
+    } else if is_dir {
+        (0o040755, 0)
+    } else {
+        return ENOENT;
+    };
+    let mut st = [0u8; 128];
+    st[0..8].copy_from_slice(&1u64.to_le_bytes());
+    st[8..16].copy_from_slice(&ino.to_le_bytes());
+    st[16..20].copy_from_slice(&mode.to_le_bytes());
+    st[20..24].copy_from_slice(&1u32.to_le_bytes());
+    st[48..56].copy_from_slice(&size.to_le_bytes());
+    st[56..60].copy_from_slice(&4096u32.to_le_bytes());
+    if copy_to_user(buf, &st) { 0 } else { EFAULT }
+}
+
+fn linux_newfstatat(dirfd: u64, path_ptr: u64, statbuf: u64, flags: u64) -> i64 {
+    let raw = match copy_cstr(path_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    if raw.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        if dirfd <= 2 {
+            let mut st = [0u8; 128];
+            st[0..8].copy_from_slice(&1u64.to_le_bytes());
+            st[8..16].copy_from_slice(&(dirfd + 1).to_le_bytes());
+            st[16..20].copy_from_slice(&0o020666u32.to_le_bytes());
+            st[20..24].copy_from_slice(&1u32.to_le_bytes());
+            return if copy_to_user(statbuf, &st) { 0 } else { EFAULT };
+        }
+        return linux_fstat(dirfd, statbuf);
+    }
+    let path = match resolve_at(dirfd, &raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    linux_stat_path(&path, 2, statbuf)
+}
+
+fn linux_getdents64(fd: u64, dirp: u64, count: u64) -> i64 {
+    if fd < 3 {
+        return EBADF;
+    }
+    let (kind, path, pos) = match proc().and_then(|p| {
+        p.fds
+            .get((fd - 3) as usize)
+            .and_then(|f| f.as_ref())
+            .map(|f| (f.kind, f.path.clone(), f.pos))
+    }) {
+        Some(v) => v,
+        None => return EBADF,
+    };
+    if kind != FD_DIR {
+        return ENOTDIR;
+    }
+    let mut entries: Vec<(String, u8)> = Vec::new();
+    entries.push((String::from("."), 4));
+    entries.push((String::from(".."), 4));
+    for name in crate::ramfs::ramfs().list_dir(&path) {
+        let dtype = if name.ends_with('/') { 4 } else { 8 };
+        entries.push((name.trim_end_matches('/').to_string(), dtype));
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut idx = pos;
+    while idx < entries.len() {
+        let (name, dtype) = &entries[idx];
+        let reclen = ((19 + name.len() + 1) + 7) & !7;
+        if out.len() + reclen > count as usize {
+            break;
+        }
+        let mut rec = alloc::vec![0u8; reclen];
+        let ino = 100u64 + idx as u64;
+        rec[0..8].copy_from_slice(&ino.to_le_bytes());
+        rec[8..16].copy_from_slice(&((idx + 1) as i64).to_le_bytes());
+        rec[16..18].copy_from_slice(&(reclen as u16).to_le_bytes());
+        rec[18] = *dtype;
+        rec[19..19 + name.len()].copy_from_slice(name.as_bytes());
+        out.extend_from_slice(&rec);
+        idx += 1;
+    }
+    if let Some(p) = proc() {
+        if let Some(Some(f)) = p.fds.get_mut((fd - 3) as usize) {
+            f.pos = idx;
+        }
+    }
+    if !out.is_empty() && !copy_to_user(dirp, &out) {
+        return EFAULT;
+    }
+    out.len() as i64
+}
+
+fn linux_unlinkat(dirfd: u64, path_ptr: u64, flags: u64) -> i64 {
+    let raw = match copy_cstr(path_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    let path = match resolve_at(dirfd, &raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    let fs = crate::ramfs::ramfs();
+    if flags & AT_REMOVEDIR != 0 {
+        if fs.read(&path).is_some() {
+            return ENOTDIR;
+        }
+        if !fs.is_dir(&path) {
+            return ENOENT;
+        }
+        if !fs.list_dir(&path).is_empty() {
+            return ENOTEMPTY;
+        }
+        if fs.remove_dir(&path) { 0 } else { ENOENT }
+    } else {
+        if fs.is_dir(&path) && fs.read(&path).is_none() {
+            return EISDIR;
+        }
+        if fs.remove(&path) { 0 } else { ENOENT }
+    }
+}
+
+fn linux_mkdirat(dirfd: u64, path_ptr: u64, _mode: u64) -> i64 {
+    let raw = match copy_cstr(path_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    let path = match resolve_at(dirfd, &raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    match crate::ramfs::ramfs().mkdir(&path) {
+        Ok(()) => 0,
+        Err("exists") => EEXIST,
+        Err(_) => EINVAL,
+    }
+}
+
+fn linux_renameat(olddirfd: u64, old_ptr: u64, newdirfd: u64, new_ptr: u64) -> i64 {
+    let old_raw = match copy_cstr(old_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    let new_raw = match copy_cstr(new_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    let old = match resolve_at(olddirfd, &old_raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    let new = match resolve_at(newdirfd, &new_raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    let fs = crate::ramfs::ramfs();
+    let data = match fs.read(&old) {
+        Some(b) => b.to_vec(),
+        None => return ENOENT,
+    };
+    if crate::ramfs::validate_any(&new).is_err() {
+        return EINVAL;
+    }
+    fs.put(&new, &data);
+    fs.remove(&old);
+    0
+}
+
+fn linux_access(dirfd: u64, path_ptr: u64) -> i64 {
+    let raw = match copy_cstr(path_ptr, 256) {
+        Some(s) => s,
+        None => return EFAULT,
+    };
+    let path = match resolve_at(dirfd, &raw) {
+        Some(p) => p,
+        None => return EBADF,
+    };
+    let fs = crate::ramfs::ramfs();
+    if fs.read(&path).is_some() || fs.is_dir(&path) { 0 } else { ENOENT }
+}
+
+fn linux_pipe2(ptr: u64, _flags: u64) -> i64 {
+    let mut fds = [0u32; 2];
+    let (rd, wr) = match proc() {
+        Some(p) => {
+            let id = p.pipes.len();
+            p.pipes.push(Pipe { data: Vec::new() });
+            let rd = alloc_fd(p, OpenFile { path: String::from("<pipe>"), pos: 0, kind: FD_PIPE_RD, pipe: id, append: false });
+            let wr = alloc_fd(p, OpenFile { path: String::from("<pipe>"), pos: 0, kind: FD_PIPE_WR, pipe: id, append: false });
+            (rd, wr)
+        }
+        None => return ENOSYS,
+    };
+    if rd < 0 || wr < 0 {
+        return ENOMEM;
+    }
+    fds[0] = rd as u32;
+    fds[1] = wr as u32;
+    let mut raw = [0u8; 8];
+    raw[0..4].copy_from_slice(&fds[0].to_le_bytes());
+    raw[4..8].copy_from_slice(&fds[1].to_le_bytes());
+    if copy_to_user(ptr, &raw) { 0 } else { EFAULT }
+}
+
+fn linux_dup_fd(fd: u64, newfd: u64) -> i64 {
+    if fd < 3 {
+        return EBADF;
+    }
+    let f = match proc().and_then(|p| p.fds.get((fd - 3) as usize).and_then(|f| f.clone())) {
+        Some(f) => f,
+        None => return EBADF,
+    };
+    match proc() {
+        Some(p) => {
+            if newfd == 0 {
+                alloc_fd(p, f)
+            } else if newfd < 3 {
+                EBADF
+            } else {
+                let idx = (newfd - 3) as usize;
+                if idx >= 1024 {
+                    return EBADF;
+                }
+                while p.fds.len() <= idx {
+                    p.fds.push(None);
+                }
+                p.fds[idx] = Some(f);
+                newfd as i64
+            }
+        }
+        None => ENOSYS,
+    }
+}
+
+fn linux_ftruncate(fd: u64, len: u64) -> i64 {
+    if fd < 3 {
+        return EBADF;
+    }
+    let (kind, path) = match proc().and_then(|p| {
+        p.fds
+            .get((fd - 3) as usize)
+            .and_then(|f| f.as_ref())
+            .map(|f| (f.kind, f.path.clone()))
+    }) {
+        Some(v) => v,
+        None => return EBADF,
+    };
+    if kind != FD_FILE_RW {
+        return EINVAL;
+    }
+    if crate::ramfs::ramfs().truncate(&path, len as usize) { 0 } else { ENOENT }
+}
+
+fn linux_nanosleep(ts_ptr: u64) -> i64 {
+    let mut ts = [0u8; 16];
+    if !copy_from_user(&mut ts, ts_ptr) {
+        return EFAULT;
+    }
+    let secs = i64::from_le_bytes(ts[0..8].try_into().unwrap());
+    let nsec = i64::from_le_bytes(ts[8..16].try_into().unwrap());
+    if secs < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+        return EINVAL;
+    }
+    // Single Linux process at a time and IRQs masked in svc context:
+    // busy-wait on the architected virtual counter (capped at 2 s so a
+    // buggy caller can never wedge the shell's 15 s run timeout).
+    let total_ns = (secs as u64).saturating_mul(1_000_000_000).saturating_add(nsec as u64);
+    let total_ns = core::cmp::min(total_ns, 2_000_000_000);
+    let freq = TIMER_FREQ.load(Ordering::Relaxed);
+    if freq == 0 {
+        return 0;
+    }
+    let ticks = total_ns.saturating_mul(freq) / 1_000_000_000;
+    let start = cntvct();
+    while cntvct().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+    0
+}
+
+fn linux_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
+    match cmd {
+        0 | 1030 => {
+            // F_DUPFD / F_DUPFD_CLOEXEC: lowest free fd >= arg
+            if fd < 3 {
+                return EBADF;
+            }
+            let f = match proc().and_then(|p| p.fds.get((fd - 3) as usize).and_then(|f| f.clone())) {
+                Some(f) => f,
+                None => return EBADF,
+            };
+            let min = arg.max(3);
+            match proc() {
+                Some(p) => {
+                    let mut idx = (min - 3) as usize;
+                    while idx < 1024 {
+                        if idx >= p.fds.len() {
+                            p.fds.resize(idx + 1, None);
+                        }
+                        if p.fds[idx].is_none() {
+                            p.fds[idx] = Some(f);
+                            return (idx + 3) as i64;
+                        }
+                        idx += 1;
+                    }
+                    EMFILE
+                }
+                None => ENOSYS,
+            }
+        }
+        1 | 2 | 3 | 4 => 0, // F_GETFD/F_SETFD/F_GETFL/F_SETFL
+        _ => EINVAL,
     }
 }
 
@@ -1214,6 +1708,27 @@ pub(crate) fn handle_linux_syscall(frame: u64) -> u64 {
         65 => linux_readv(a0, a1, a2),                   // readv
         66 => linux_writev(a0, a1, a2),                  // writev
         56 => linux_openat(a0, a1, a2),                  // openat
+        23 => linux_dup_fd(a0, 0),                       // dup
+        24 => {
+            if a0 == a1 {
+                EINVAL
+            } else {
+                linux_dup_fd(a0, a1)                     // dup3
+            }
+        }
+        25 => linux_fcntl(a0, a1, a2),                   // fcntl
+        34 => linux_mkdirat(a0, a1, a2),                 // mkdirat
+        35 => linux_unlinkat(a0, a1, a2),                // unlinkat
+        38 => linux_renameat(a0, a1, a2, a3),            // renameat
+        276 => linux_renameat(a0, a1, a2, a3),           // renameat2
+        46 => linux_ftruncate(a0, a1),                   // ftruncate
+        48 => linux_access(a0, a1),                      // faccessat
+        439 => linux_access(a0, a1),                     // faccessat2
+        59 => linux_pipe2(a0, a1),                       // pipe2
+        61 => linux_getdents64(a0, a1, a2),              // getdents64
+        79 => linux_newfstatat(a0, a1, a2, a3),          // newfstatat
+        101 => linux_nanosleep(a0),                      // nanosleep
+        115 => linux_nanosleep(a2),                      // clock_nanosleep(clock, flags, req, rem)
         57 => {
             // close
             if a0 <= 2 {
@@ -1343,23 +1858,35 @@ fn linux_lseek(fd: u64, offset: i64, whence: u64) -> i64 {
     if fd <= 2 {
         return ESPIPE;
     }
-    let (path, pos) = match proc().and_then(|p| {
+    let (kind, path, pos) = match proc().and_then(|p| {
         p.fds
             .get((fd - 3) as usize)
             .and_then(|f| f.as_ref())
-            .map(|f| (f.path.clone(), f.pos))
+            .map(|f| (f.kind, f.path.clone(), f.pos))
     }) {
         Some(v) => v,
         None => return EBADF,
     };
-    let size = crate::ramfs::ramfs()
-        .read(&path)
-        .map(|b| b.len() as i64)
-        .unwrap_or(0);
+    if kind == FD_PIPE_RD || kind == FD_PIPE_WR {
+        return ESPIPE;
+    }
+    let size = if kind == FD_DIR {
+        0i64
+    } else {
+        crate::ramfs::ramfs()
+            .read(&path)
+            .map(|b| b.len() as i64)
+            .unwrap_or(0)
+    };
     let new_pos = match whence {
         0 => offset,              // SEEK_SET
         1 => pos as i64 + offset, // SEEK_CUR
-        2 => size + offset,       // SEEK_END
+        2 => {
+            if kind == FD_DIR {
+                return EINVAL;
+            }
+            size + offset // SEEK_END
+        }
         _ => return EINVAL,
     };
     if new_pos < 0 {

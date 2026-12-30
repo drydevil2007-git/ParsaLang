@@ -84,7 +84,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 32 files seeded",
+        "ramfs: 33 files seeded",
         "[shell] libparsa.so",
         "[shell] libparsa-base.so",
         # library search + transitive DT_NEEDED (kernel ld.so)

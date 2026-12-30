@@ -15,38 +15,43 @@ tracked as GitHub issues with the `roadmap` label.
 
 Status: `ParsaLang CI` runs on every push and PR — ParsaLang tests, host
 tests (package decoder, M27–M30), all aarch64 QEMU tests and all x86_64
-QEMU tests including bare-metal BIOS and GRUB ISO boot. The last runs on
-`main` are green.
+QEMU tests including bare-metal BIOS, GRUB ISO and OVMF UEFI boot plus
+Intel HDA audio and xHCI USB keyboard. Cargo registry/build caches are in
+place and `main` is protected (the `build-test` check is required).
 
 Next steps:
 
-- Protect `main` (require the CI check before merge) and keep the release
-  workflow (`ParsaLang Release`, tag `v*`) as the only publisher.
-- Watch timing-sensitive tests (audio WAV frame tolerance, QEMU boot
-  delays) and replace fixed sleeps with readiness polling where they show
-  any flake.
-- Optional: cache Cargo artifacts to shorten the ~12 minute CI run.
+- Keep watching timing-sensitive tests (audio WAV frame tolerance, QEMU
+  boot delays) and replace fixed sleeps with readiness polling where they
+  show any flake.
+- Keep the release workflow (`ParsaLang Release`, tag `v*`) as the only
+  publisher.
 
 ## 2. Real hardware
 
-Status: audio (`virtio-snd` + WAV backend), USB (`qemu-xhci` + `usb-kbd`)
-and bare-metal boot (own BIOS MBR + stage2 loader and GRUB multiboot ISO
-with a 1280x720x32 VBE framebuffer) are verified in QEMU only.
+Status: on aarch64, audio (`virtio-snd` + WAV backend) and USB
+(`qemu-xhci` + `usb-kbd`) are verified in QEMU. On x86_64, Intel HDA PCI
+audio (440 Hz boot self-test), xHCI USB boot keyboard and three boot
+paths — own BIOS MBR + stage2 loader, GRUB BIOS ISO and GRUB/OVMF UEFI
+ISO (with a Bochs VBE fallback when firmware gives no GOP framebuffer) —
+are verified in QEMU. Physical hardware is still untested.
 
 Next steps:
 
+- **x86_64 physical PCs**: test the BIOS disk image, BIOS ISO and UEFI
+  ISO on at least two real machines (Intel + AMD GPUs, legacy BIOS and
+  UEFI); collect the VBE/GOP mode list and serial/VGA evidence; add a USB
+  boot image writer script (`dd` instructions) and fallback to 1024x768
+  layouts if no 1280x720-or-larger 32bpp mode exists.
 - **aarch64 physical boards**: add UEFI/ACPI discovery (read MCFG/ECAM and
   device paths instead of the hard-coded QEMU virt ECAM window), test on a
-  Raspberry Pi 4 or an ARM server with EDK2 UEFI, add a real audio codec
-  driver (Intel HDA) alongside virtio-snd, and handle USB hotplug/ports
+  Raspberry Pi 4 or an ARM server with EDK2 UEFI, add an Intel HDA driver
+  for ARM boards alongside virtio-snd, and handle USB hotplug/ports
   behind hubs.
-- **x86_64 physical PCs**: test the BIOS disk image and ISO on at least
-  two real machines (Intel + AMD GPUs, legacy BIOS and UEFI CSM); collect
-  the VBE mode list and serial/VGA evidence; add a USB boot image writer
-  script (`dd` instructions) and fallback to 1024x768 layouts if no
-  1280x720-or-larger 32bpp mode exists.
-- **Input/storage**: USB HID on x86_64, AHCI/NVMe disk support, and a
-  hardware test matrix in `docs/HARDWARE.md` once results exist.
+- **Audio/USB depth**: audio capture/volume controls, HDA interrupt-driven
+  streams, xHCI event interrupts, USB hotplug/hubs/mice/mass storage.
+- **Storage**: AHCI/NVMe disk support and a hardware test matrix in
+  `docs/HARDWARE.md` once results exist.
 
 Acceptance: a reproducible boot + keyboard + audio demo on at least two
 physical machines, with logs/photos linked from the issue.
@@ -54,21 +59,23 @@ physical machines, with logs/photos linked from the issue.
 ## 3. Linux and Windows compatibility
 
 Status: Linux profile runs one static/dynamic ELF process at a time with
-a subset of syscalls; Windows profile loads PE32+ EXEs/DLLs and implements
-the Win32 calls used by the built-in fixtures.
+a writable ramfs, explicit directories, pipes, dup/fcntl, ftruncate,
+getdents64, rename/unlink/mkdir/stat/access and nanosleep (fixture
+`/fs.elf`); Windows profile loads PE32+ EXEs/DLLs with ordinal imports,
+forwarded exports, real `WndProc` dispatch and heap/file/command-line
+Win32 APIs (`winapp.exe` + `winlib.dll` fixtures).
 
 Next steps:
 
-- **Linux**: process creation (`fork`/`clone`/`execve`/`wait4`), more file
-  syscalls (`openat`, `getdents64`, `unlink`, `mkdir`, `rename`, `statx`),
-  pipes/signals/sockets, then run real binaries (busybox, tinycc, simple
-  CLI tools) in CI.
+- **Linux**: process creation (`fork`/`clone`/`execve`/`wait4`), signals,
+  sockets/eventfd/timerfd, `statx`, then run real binaries (busybox,
+  tinycc, simple CLI tools) in CI.
 - **Dynamic linking**: symbol versions, lazy binding/`dlopen`, TLS surplus,
   `DT_TEXTREL` handling.
-- **Windows**: ordinal imports, forwarded exports, TLS, `DllMain`, real
-  `WndProc` dispatch, more `kernel32`/`user32`/`gdi32` calls (file I/O,
-  registry stubs, timers, common controls), multiple concurrent apps, and
-  test real small Win32 EXEs.
+- **Windows**: TLS, `DllMain`, real disk-backed file I/O, more
+  `kernel32`/`user32`/`gdi32` calls (registry stubs, timers, common
+  controls, GDI drawing), multiple concurrent apps, and test real small
+  Win32 EXEs.
 - **Packaging**: dependency upgrades (`install` over an older version),
   reverse-dependency-aware removal, richer package formats.
 

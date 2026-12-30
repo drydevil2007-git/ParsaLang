@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build apps/hello-linux/hello.elf — the static aarch64 Linux test
-# program seeded into ramfs as /hello.elf (ParsaOS milestone 18).
+# program seeded into ramfs as /hello.elf (ParsaOS milestone 18) — and
+# apps/hello-linux/fs.elf, the writable-fs/pipe syscall fixture (/fs.elf).
 #
 # Needs clang + ld.lld (no cross libc: the program is freestanding,
 # raw Linux syscalls). Output is a static PIE (ET_DYN, PT_LOAD
@@ -13,4 +14,8 @@ clang --target=aarch64-linux-gnu -O2 -fPIE -fvisibility=hidden \
     -fno-stack-protector -fno-builtin -nostdlib -fuse-ld=lld -static-pie \
     -Wl,-e,_start -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-s \
     -o apps/hello-linux/hello.elf apps/hello-linux/hello.c
-ls -l apps/hello-linux/hello.elf
+clang --target=aarch64-linux-gnu -O2 -fPIE -fvisibility=hidden \
+    -fno-stack-protector -fno-builtin -nostdlib -fuse-ld=lld -static-pie \
+    -Wl,-e,_start -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,-s \
+    -o apps/hello-linux/fs.elf apps/hello-linux/fs.c
+ls -l apps/hello-linux/hello.elf apps/hello-linux/fs.elf

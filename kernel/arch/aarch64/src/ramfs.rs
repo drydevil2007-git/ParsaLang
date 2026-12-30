@@ -15,18 +15,19 @@
 //! contents are bytes so binary files (e.g. ParsaLang bytecode in M15)
 //! can live beside Persian/English text.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 pub(crate) struct Ramfs {
     files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
 }
 
 impl Ramfs {
     pub(crate) fn new() -> Self {
-        Ramfs { files: BTreeMap::new() }
+        Ramfs { files: BTreeMap::new(), dirs: BTreeSet::new() }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -35,8 +36,50 @@ impl Ramfs {
 
     pub(crate) fn put(&mut self, path: &str, data: &[u8]) -> usize {
         let p = normalize(path);
+        self.insert_parents(&p);
         self.files.insert(p, data.to_vec());
         data.len()
+    }
+
+    fn insert_parents(&mut self, path: &str) {
+        let mut cur = String::new();
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            cur.push('/');
+            cur.push_str(part);
+            self.dirs.insert(cur.clone());
+        }
+    }
+
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
+        let p = normalize(path);
+        if p == "/" || self.dirs.contains(&p) {
+            return true;
+        }
+        let prefix = format!("{}/", p);
+        self.files.keys().any(|k| k.starts_with(&prefix))
+    }
+
+    pub(crate) fn mkdir(&mut self, path: &str) -> Result<(), &'static str> {
+        let p = validate_any(path)?;
+        if self.is_dir(&p) || self.files.contains_key(&p) {
+            return Err("exists");
+        }
+        self.insert_parents(&format!("{}/x", p));
+        self.dirs.insert(p);
+        Ok(())
+    }
+
+    pub(crate) fn remove_dir(&mut self, path: &str) -> bool {
+        let p = normalize(path);
+        if p == "/" {
+            return false;
+        }
+        let prefix = format!("{}/", p);
+        if self.files.keys().any(|k| k.starts_with(&prefix)) {
+            return false;
+        }
+        self.dirs.remove(&p)
     }
 
     pub(crate) fn read(&self, path: &str) -> Option<&[u8]> {
@@ -49,6 +92,17 @@ impl Ramfs {
 
     pub(crate) fn remove(&mut self, path: &str) -> bool {
         self.files.remove(&normalize(path)).is_some()
+    }
+
+    pub(crate) fn truncate(&mut self, path: &str, len: usize) -> bool {
+        let p = normalize(path);
+        match self.files.get_mut(&p) {
+            Some(v) => {
+                v.resize(len, 0);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Immediate children of `dir` ("" or "/" is the root), sorted,
@@ -77,6 +131,22 @@ impl Ramfs {
                 entries.push(name);
             }
         }
+        for d in self.dirs.iter() {
+            if !d.starts_with(&prefix) {
+                continue;
+            }
+            let rest = &d[prefix.len()..];
+            if rest.is_empty() {
+                continue;
+            }
+            let name = match rest.find('/') {
+                Some(i) => format!("{}/", &rest[..i]),
+                None => format!("{}/", rest),
+            };
+            if !entries.iter().any(|e| e == &name) {
+                entries.push(name);
+            }
+        }
         entries.sort();
         entries
     }
@@ -88,6 +158,7 @@ impl Ramfs {
 
     pub(crate) fn clear(&mut self) {
         self.files.clear();
+        self.dirs.clear();
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Vec<u8>)> {
@@ -133,6 +204,14 @@ impl Ramfs {
         self.put(
             "/hello.elf",
             include_bytes!("../../../../apps/hello-linux/hello.elf"),
+        );
+        // Writable-fs/pipe syscall fixture (apps/hello-linux/fs.c,
+        // built by tools/build_hello_elf.sh): /fs.elf exercises
+        // openat create/trunc/append, getdents64, mkdirat/unlinkat/
+        // renameat, pipe2, dup/dup3, fcntl, ftruncate and nanosleep.
+        self.put(
+            "/fs.elf",
+            include_bytes!("../../../../apps/hello-linux/fs.elf"),
         );
         // Milestone 25: dynamically linked fixture chain
         // (tools/build_hello_dyn.sh): /hello-dyn.elf needs
@@ -342,7 +421,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /samples/*)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /fs.elf /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {
@@ -377,6 +456,29 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
             fs.len()
         );
     }
+}
+
+/// Validate a path for Linux syscalls: any depth up to 8, same name
+/// chars [A-Za-z0-9._-] and normalized form as `validate`.
+pub(crate) fn validate_any(path: &str) -> Result<String, &'static str> {
+    let p = normalize(path);
+    if p == "/" {
+        return Err("path must not be root");
+    }
+    let parts: Vec<&str> = p[1..].split('/').collect();
+    if parts.len() > 8 || p.len() > 200 {
+        return Err("path too deep");
+    }
+    if parts.iter().any(|c| c.is_empty()) {
+        return Err("empty path component");
+    }
+    if !parts
+        .iter()
+        .all(|c| c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')))
+    {
+        return Err("names use letters, digits, '.', '_', '-'");
+    }
+    Ok(p)
 }
 
 /// Validate a path for creation: /name or /dir/name, name chars

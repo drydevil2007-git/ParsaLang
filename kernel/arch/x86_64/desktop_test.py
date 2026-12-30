@@ -68,8 +68,19 @@ class Qmp:
         time.sleep(delay)
 
 
+def wait_log(substr, timeout=15.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if os.path.exists(LOG):
+            with open(LOG, encoding="utf-8", errors="replace") as f:
+                if substr in f.read():
+                    return True
+        time.sleep(0.1)
+    return False
+
+
 def main():
-    for p in (SOCK, PPM):
+    for p in (SOCK, PPM, LOG):
         if os.path.exists(p):
             os.unlink(p)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
@@ -80,15 +91,21 @@ def main():
         "-kernel", KERNEL,
     ])
     try:
-        time.sleep(3.5)
         q = Qmp(SOCK)
+        wait_log('CreateWindowExW "WinApp Demo"')
+        time.sleep(0.3)
+        for k in ("h", "i", "ret"):
+            q.sendkey(k)
+        wait_log('CreateWindowExW "ParsaOS Win32 Demo"')
+        time.sleep(0.3)
         for k in ("h", "i"):
             q.sendkey(k)
-        time.sleep(1.2)
+        time.sleep(1.0)
         q.execute("screendump", {"filename": PPM})
         time.sleep(0.5)
         q.sendkey("ret")
-        time.sleep(1.5)
+        wait_log("[pe] wingui.exe exited with code 0", 10)
+        time.sleep(0.3)
         q.execute("quit")
         time.sleep(0.5)
         proc.wait(timeout=10)
@@ -105,7 +122,7 @@ def main():
     checks = [
         "ParsaOS x86_64: hello",
         "[desktop] x86_64 glass desktop ready 1280x720",
-        "[pe] loaded DLL parsa_ui.dll at 0x1a0000000 (preferred 0x1b0000000, 1 DIR64 relocs, 1 imports, 1 exports)",
+        "[pe] loaded DLL parsa_ui.dll at 0x1a0000000 (preferred 0x1b0000000, 1 DIR64 relocs, 1 imports, 1 exports, 0 forwarded)",
         "[win32] parsa_ui.dll: real PE DLL export running in ring 3 via Win32 syscall stubs!",
         "[pe] hello.exe loaded at 0x140000000 for ring 3",
         "[win32] Hello from a Windows EXE on ParsaOS!",
@@ -115,6 +132,28 @@ def main():
         "[pe] ring3 fault: #PF (vector 14) err 0x7",
         "-> process killed (user isolation OK)",
         "[pe] isolation.exe killed (exit code 0xc0000005)",
+        "[pe] loaded DLL winlib.dll at 0x1a0010000 (preferred 0x1a0010000, 0 DIR64 relocs, 1 imports, 3 exports, 1 forwarded)",
+        "[pe] winapp.exe loaded at 0x140000000 for ring 3",
+        "[win32] winapp: start",
+        "[win32] winapp.exe",
+        "[win32] winapp: VirtualAlloc ok",
+        "[win32] winapp: HeapAlloc ok",
+        "[win32] CreateFileA \"parsa.txt\" disp 2 -> handle 0x100",
+        "[win32] WriteFile(0x100, 15 bytes) -> 15 written (file now 15 bytes)",
+        "[win32] ReadFile(0x100) -> 15 bytes",
+        "[win32] win32 file data",
+        "[win32] GetProcAddress(0x1a0010000, \"winlib_banner\") -> 0x1a0011000",
+        "[win32] winlib.dll: named export via GetProcAddress",
+        "[win32] winlib.dll: ordinal-only export called via IAT",
+        "[win32] winapp: forwarded export works",
+        "[win32] RegisterClassExW \"ParsaWinApp\" wndproc 0x140001000 -> atom 1",
+        "[win32] CreateWindowExW \"WinApp Demo\" at 200,120 480x260 -> hwnd 1",
+        "[win32] WndProc 0x140001000 bound to hwnd 1 (class \"ParsaWinApp\")",
+        "[win32] DispatchMessageW hwnd 1 msg 0x102 wp 0x68 lp 0x1 -> WndProc 0x140001000",
+        "[win32] winapp: WndProc got WM_CHAR",
+        "[win32] WndProc returned 119",
+        "[win32] winapp: done",
+        "[pe] winapp.exe exited with code 0",
         "[pe] wingui.exe loaded at 0x140000000 for ring 3",
         "[win32] CreateWindowExW \"ParsaOS Win32 Demo\" at 340,120 560x320 -> hwnd 1",
         "[win32] ShowWindow(hwnd 1, cmd 5)",

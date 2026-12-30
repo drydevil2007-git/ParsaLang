@@ -21,6 +21,8 @@ pub(crate) const STACK_SIZE: usize = 64 * 1024;
 pub(crate) const DLL_VA: u64 = 0x1_A000_0000;
 pub(crate) const STUB_VA: u64 = 0x1_C000_0000;
 pub(crate) const STUB_STRIDE: u64 = 16;
+pub(crate) const HEAP_VA: u64 = 0x1_D000_0000;
+pub(crate) const HEAP_SIZE: usize = 2 * 1024 * 1024;
 
 const POOL_PAGES: usize = 512;
 const NX: u64 = 1 << 63;
@@ -44,6 +46,11 @@ static mut U_PT_STACK: Table = Table([0; 512]);
 static mut U_PT_DLL0: Table = Table([0; 512]);
 static mut U_PT_DLL1: Table = Table([0; 512]);
 static mut U_PT_STUB: Table = Table([0; 512]);
+static mut U_PT_HEAP: Table = Table([0; 512]);
+static mut HEAP_NEXT: u64 = 0;
+
+static mut CALLBACK_SAVE: [u64; 19] = [0; 19];
+static mut CALLBACK_ACTIVE: bool = false;
 
 static mut KSTACK: [u8; 32 * 1024] = [0; 32 * 1024];
 
@@ -350,10 +357,13 @@ pub(crate) fn user_reset() {
             &raw mut U_PT_DLL0,
             &raw mut U_PT_DLL1,
             &raw mut U_PT_STUB,
+            &raw mut U_PT_HEAP,
         ] {
             (*t).0 = [0; 512];
         }
         POOL_NEXT = 0;
+        HEAP_NEXT = 0;
+        CALLBACK_ACTIVE = false;
         U_PML4.0[0] = table_addr(&raw const U_PDPT) | 0x7;
         for i in 0..4 {
             U_PDPT.0[i] = pdpt[i] | 0x3; // supervisor-only kernel identity map
@@ -367,6 +377,7 @@ pub(crate) fn user_reset() {
         U_PD6.0[256] = table_addr(&raw const U_PT_DLL0) | 0x7;
         U_PD6.0[257] = table_addr(&raw const U_PT_DLL1) | 0x7;
         U_PD7.0[0] = table_addr(&raw const U_PT_STUB) | 0x7;
+        U_PD7.0[128] = table_addr(&raw const U_PT_HEAP) | 0x7;
     }
 }
 
@@ -408,6 +419,9 @@ fn pt_for(va: u64) -> Option<(*mut Table, usize)> {
         }
         if (STUB_VA..STUB_VA + 2 * 1024 * 1024).contains(&va) {
             return Some((&raw mut U_PT_STUB, ((va - STUB_VA) / 4096) as usize));
+        }
+        if (HEAP_VA..HEAP_VA + HEAP_SIZE as u64).contains(&va) {
+            return Some((&raw mut U_PT_HEAP, ((va - HEAP_VA) / 4096) as usize));
         }
         None
     }
@@ -609,7 +623,7 @@ pub(crate) fn read_utf16_n(va: u64, count: u64, out: &mut [u8]) -> Option<usize>
 
 /// Map the syscall trampoline page and fill it with 16-byte stubs:
 /// `mov r10, rcx; mov eax, id; syscall; ret` (arg1 survives in r10).
-pub(crate) fn build_stubs(count: u32) -> bool {
+pub(crate) fn build_stubs(count: u32, callback_id: u32) -> bool {
     let Some(pa) = map_fresh(STUB_VA, 4096, false, true) else { return false };
     let mem = pa as *mut u8;
     unsafe {
@@ -631,8 +645,124 @@ pub(crate) fn build_stubs(count: u32) -> bool {
             p.add(9).write_volatile(0x05);
             p.add(10).write_volatile(0xc3);
         }
+        // Dedicated callback-return stub: mov r10, rax; mov eax, id; syscall; ret.
+        let p = mem.add(CALLBACK_STUB_OFF);
+        core::ptr::write_bytes(p, 0, 16);
+        p.add(0).write_volatile(0x49);
+        p.add(1).write_volatile(0x89);
+        p.add(2).write_volatile(0xc2);
+        p.add(3).write_volatile(0xb8);
+        let b = callback_id.to_le_bytes();
+        for j in 0..4 {
+            p.add(4 + j).write_volatile(b[j]);
+        }
+        p.add(8).write_volatile(0x0f);
+        p.add(9).write_volatile(0x05);
+        p.add(10).write_volatile(0xc3);
     }
     true
+}
+
+const CALLBACK_STUB_OFF: usize = 0xF00;
+
+pub(crate) fn callback_stub() -> u64 {
+    STUB_VA + CALLBACK_STUB_OFF as u64
+}
+
+/// Allocate zeroed user pages from the heap region and return their VA.
+pub(crate) fn alloc_user(size: usize) -> Option<u64> {
+    let len = (size + 4095) & !4095;
+    if len == 0 {
+        return None;
+    }
+    unsafe {
+        if HEAP_NEXT as usize + len > HEAP_SIZE {
+            return None;
+        }
+        let va = HEAP_VA + HEAP_NEXT;
+        map_fresh(va, len, true, false)?;
+        HEAP_NEXT += len as u64;
+        Some(va)
+    }
+}
+
+pub(crate) fn heap_remaining() -> usize {
+    unsafe { HEAP_SIZE.saturating_sub(HEAP_NEXT as usize) }
+}
+
+/// Redirect the current syscall's user frame to call a user-mode
+/// callback (WndProc). The original frame is saved; when the callback
+/// returns it hits the callback stub, which enters the kernel with
+/// `SYS_CALLBACK_RETURN`, and `callback_end` restores the frame.
+pub(crate) fn callback_begin(
+    frame: *mut UserFrame,
+    target: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+) -> bool {
+    unsafe {
+        if CALLBACK_ACTIVE {
+            return false;
+        }
+        let f = &mut *frame;
+        let raw = core::slice::from_raw_parts(frame as *const u64, 19);
+        CALLBACK_SAVE.copy_from_slice(raw);
+        let base = (f.rsp - 0x200) & !0xF;
+        let new_rsp = base - 8;
+        let ret = callback_stub();
+        if !copy_to_user(new_rsp, &ret.to_le_bytes()) {
+            return false;
+        }
+        CALLBACK_ACTIVE = true;
+        f.rip = target;
+        f.rcx = a1;
+        f.rdx = a2;
+        f.r8 = a3;
+        f.r9 = a4;
+        f.rax = 0;
+        f.rsp = new_rsp;
+        f.rflags = (f.rflags | 0x200) & !0x100;
+        true
+    }
+}
+
+pub(crate) fn callback_active() -> bool {
+    unsafe { CALLBACK_ACTIVE }
+}
+
+/// Restore the frame saved by `callback_begin`, delivering the
+/// callback's return value as the original syscall's return value.
+pub(crate) fn callback_end(frame: *mut UserFrame, retval: u64) -> bool {
+    unsafe {
+        if !CALLBACK_ACTIVE {
+            return false;
+        }
+        let f = &mut *frame;
+        let saved = CALLBACK_SAVE;
+        f.r15 = saved[0];
+        f.r14 = saved[1];
+        f.r13 = saved[2];
+        f.r12 = saved[3];
+        f.r10 = saved[4];
+        f.r9 = saved[5];
+        f.r8 = saved[6];
+        f.rbp = saved[7];
+        f.rdi = saved[8];
+        f.rsi = saved[9];
+        f.rdx = saved[10];
+        f.rcx = saved[11];
+        f.rbx = saved[12];
+        f.rax = retval;
+        f.rip = saved[14];
+        f.cs = saved[15];
+        f.rflags = saved[16];
+        f.rsp = saved[17];
+        f.ss = saved[18];
+        CALLBACK_ACTIVE = false;
+        true
+    }
 }
 
 pub(crate) fn stub_for(id: u32) -> u64 {

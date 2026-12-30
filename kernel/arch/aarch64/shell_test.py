@@ -118,7 +118,7 @@ def main():
         log = f.read()
     print(log, end="")
     checks = [
-        "ramfs: 27 files seeded",
+        "ramfs: 32 files seeded",
         "[shell] ParsaOS shell ready",
         "[shell] parsa> help",
         "[shell]   ls [dir]         list ramfs files",

@@ -31,6 +31,7 @@ jobs:
           python3 tools/build_hello_exe.py
           python3 tools/build_win_fixtures.py
           python3 tools/build_licenses.py
+          python3 tools/build_updates.py
       - name: Run ParsaLang tests
         run: cargo test --manifest-path lang/Cargo.toml
       - name: Run host package decoder tests
@@ -45,6 +46,9 @@ jobs:
       - name: Run host M29 tests (audio tone synthesis + USB HID reports)
         working-directory: kernel/arch/aarch64
         run: make test-m29-host
+      - name: Run host M30 tests (App Store catalog + signed update bundles)
+        working-directory: kernel/arch/aarch64
+        run: make test-m30-host
       - name: Run aarch64 QEMU tests (shell, GUI, format, ELF, dynamic, packages)
         working-directory: kernel/arch/aarch64
         run: |
@@ -58,6 +62,7 @@ jobs:
           make test-m27
           make test-m28
           make test-m29
+          make test-m30
       - name: Run x86_64 QEMU tests (desktop, PE/DLL, ring-3 isolation, Win32 window, bare-metal BIOS/ISO boot)
         run: |
           make -C kernel/arch/x86_64 test
@@ -81,6 +86,8 @@ jobs:
             kernel/arch/aarch64/qemu-m27-boot2.log
             kernel/arch/aarch64/qemu-m28.log
             kernel/arch/aarch64/qemu-m29.log
+            kernel/arch/aarch64/qemu-m30-boot1.log
+            kernel/arch/aarch64/qemu-m30-boot2.log
             kernel/arch/x86_64/qemu.log
             kernel/arch/x86_64/qemu-desktop.log
             kernel/arch/x86_64/qemu-bios.log

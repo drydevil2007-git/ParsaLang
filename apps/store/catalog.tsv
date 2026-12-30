@@ -1,0 +1,6 @@
+# ParsaOS App Store catalog (tab-separated: name, title, version, category, package, description)
+# Packages are local files seeded in ramfs; dependencies resolve from /var/cache/parsa/debs/.
+hello-parsa	Hello Parsa	1.0	Demos	/hello-parsa.deb	Classic Linux ELF hello app with a Persian readme (depends on parsa-runtime)
+hello-parsa-xz	Hello Parsa XZ	1.0	Demos	/hello-parsa-xz.deb	The same hello app packaged with XZ-compressed control and data archives
+hello-tar	Hello Tarball	1.0	Demos	/hello-tar.tar.gz	Tarball app with a readme and run script (hostile entries refused)
+parsa-runtime	ParsaLang Runtime	1.0	Libraries	/var/cache/parsa/debs/parsa-runtime_1.0_all.deb	Shared runtime dependency required by the sample apps

@@ -93,6 +93,8 @@ mod dongle;
 mod netstack;
 mod net;
 mod browser;
+mod store;
+mod update;
 #[allow(dead_code)] // tone synthesis exercised by host tests
 mod audio;
 mod sound;

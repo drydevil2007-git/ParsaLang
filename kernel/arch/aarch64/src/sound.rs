@@ -11,7 +11,7 @@
 //! Tone synthesis lives in `audio.rs` (host-tested).
 
 use crate::audio;
-use crate::{cache_clean, cache_clean_invalidate, frame_alloc, kprintln, uart_print_line, PAGE_SIZE, Uart};
+use crate::{cache_clean, cache_clean_invalidate, frame_alloc, PAGE_SIZE, Uart};
 
 use alloc::format;
 use alloc::string::String;

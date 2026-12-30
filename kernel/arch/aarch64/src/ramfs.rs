@@ -203,6 +203,29 @@ impl Ramfs {
             "/var/cache/parsa/debs/parsa-runtime_1.0_all.deb",
             include_bytes!("../../../../apps/packages/parsa-runtime_1.0_all.deb"),
         );
+        // Milestone 30: system release version, the App Store catalog
+        // (apps/store/catalog.tsv) and signed update bundles
+        // (tools/build_updates.py: valid 0.23, tampered payload,
+        // bad signature).
+        self.put("/etc/parsaos-release", b"name=ParsaOS
+version=0.22
+");
+        self.put(
+            "/etc/store/catalog.tsv",
+            include_bytes!("../../../../apps/store/catalog.tsv"),
+        );
+        self.put(
+            "/var/cache/parsa/updates/parsaos-0.23.pupd",
+            include_bytes!("../../../../apps/updates/parsaos-0.23.pupd"),
+        );
+        self.put(
+            "/var/cache/parsa/updates/parsaos-0.24-tampered.pupd",
+            include_bytes!("../../../../apps/updates/parsaos-0.24-tampered.pupd"),
+        );
+        self.put(
+            "/var/cache/parsa/updates/parsaos-0.24-badsig.pupd",
+            include_bytes!("../../../../apps/updates/parsaos-0.24-badsig.pupd"),
+        );
         // Crafted header-only samples for `file` format detection
         // (filetype.rs). These are NOT runnable programs/packages:
         // just enough valid header structure for the magic-byte

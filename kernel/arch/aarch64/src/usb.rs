@@ -620,13 +620,11 @@ impl Xhci {
             let _ = writeln!(uart, "  usb: short device descriptor ({} bytes)", n);
             return false;
         }
-        let (vid, pid, mps0) = unsafe {
-            (
-                u16::from_le_bytes([r8(self.ctrl_buf + 8), r8(self.ctrl_buf + 9)]),
-                u16::from_le_bytes([r8(self.ctrl_buf + 10), r8(self.ctrl_buf + 11)]),
-                r8(self.ctrl_buf + 7),
-            )
-        };
+        let (vid, pid, mps0) = (
+            u16::from_le_bytes([r8(self.ctrl_buf + 8), r8(self.ctrl_buf + 9)]),
+            u16::from_le_bytes([r8(self.ctrl_buf + 10), r8(self.ctrl_buf + 11)]),
+            r8(self.ctrl_buf + 7),
+        );
         let _ = writeln!(
             uart,
             "  usb: device {:04x}:{:04x} (bMaxPacketSize0 {})",
@@ -788,10 +786,6 @@ pub(crate) fn init(uart: &mut Uart) -> bool {
     } else {
         false
     }
-}
-
-pub(crate) fn ready() -> bool {
-    USB_READY.load(Ordering::Relaxed)
 }
 
 pub(crate) fn poll() {

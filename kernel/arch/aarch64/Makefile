@@ -144,6 +144,15 @@ test-m29: build
 test-m29-host:
 	sh ../../../tools/test_m29_host.sh
 
+# Milestone 30: App Store (catalog, install/remove, GUI window) and
+# signed system updates (checksum, RSA signature, rollback)
+test-m30: build
+	python3 m30_test.py
+
+# Host tests for M30 modules (store catalog + update bundles)
+test-m30-host:
+	sh ../../../tools/test_m30_host.sh
+
 # Host-side ParsaLang tests: M12 interpreter + M15 compiler/reference
 # VM, plus a parsac compile+run of the sample app
 test-lang:

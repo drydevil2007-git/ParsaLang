@@ -134,6 +134,10 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  sound            show the virtio-snd device",
                 "  beep [freq] [ms] play a sine tone (default 440 Hz, 500 ms)",
                 "  usb              show the xHCI USB keyboard",
+                "  store [list|search <t>|info <n>|install <n>|remove <n>|open]",
+                "                   App Store catalog, install/remove, GUI window",
+                "  update [check|status|apply <file>|rollback]",
+                "                   signed system updates + single-step rollback",
                 "  uname / uptime   system info",
                 "  clear            clear terminal",
             ] {
@@ -298,6 +302,8 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "sound" => shell_out(&format!("[sound] {}", crate::sound::summary())),
         "beep" => beep_command(rest),
         "usb" => shell_out(&format!("[usb] {}", crate::usb::summary())),
+        "store" => store_command(fs, rest),
+        "update" => update_command(fs, rest),
         "uname" => shell_out("ParsaOS 0.22 aarch64 (QEMU virt) gui+ramfs+shell+blk+parsavm"),
         "uptime" | "tick" => shell_out(&format!(
             "up {}s (sched ticks {}, switches {}, keys dropped {})",
@@ -574,6 +580,425 @@ fn install_from_cache(fs: &mut crate::ramfs::Ramfs, requested: &str) -> Result<(
     for (dest, data) in &staged { fs.put(dest, data); }
     if !status_add.is_empty() { fs.put(STATUS, status_text.as_bytes()); }
     Ok((order.len(), staged.len()))
+}
+
+
+// ---------------------------------------------------------------------
+// Milestone 30: App Store (catalog + install/remove) and signed system
+// updates (apply + single-step rollback).
+
+const UPDATE_DIR: &str = "/var/cache/parsa/updates/";
+const UPDATE_STATE: &str = "/var/lib/parsa/update/state";
+const RELEASE_PATH: &str = "/etc/parsaos-release";
+
+fn installed_packages(fs: &crate::ramfs::Ramfs) -> Vec<crate::pkg::Control> {
+    let status = fs.read("/var/lib/dpkg/status").unwrap_or(&[]);
+    crate::pkg::parse_status(status).unwrap_or_default()
+}
+
+fn apps_dir_has(fs: &crate::ramfs::Ramfs, name: &str) -> bool {
+    let prefix = format!("/apps/{}/", name);
+    fs.paths().iter().any(|p| p.starts_with(&prefix))
+}
+
+fn store_is_installed_fs(fs: &crate::ramfs::Ramfs, name: &str) -> bool {
+    installed_packages(fs).iter().any(|c| c.package == name) || apps_dir_has(fs, name)
+}
+
+/// Public probe used by the App Store window.
+pub(crate) fn store_is_installed(name: &str) -> bool {
+    store_is_installed_fs(crate::ramfs::ramfs(), name)
+}
+
+/// Catalog entries (parsed once per call; the catalog is tiny).
+pub(crate) fn store_entries() -> Vec<crate::store::Entry> {
+    crate::store::catalog()
+}
+
+fn dependency_names(field: &str) -> Vec<String> {
+    field
+        .split(|c: char| {
+            !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-'))
+        })
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Install a catalog app (and its dependencies from the local cache).
+pub(crate) fn store_install_app(
+    fs: &mut crate::ramfs::Ramfs,
+    name: &str,
+) -> Result<String, String> {
+    let entries = store_entries();
+    let entry = crate::store::find(&entries, name)
+        .ok_or_else(|| format!("no such app: {}", name))?;
+    if store_is_installed_fs(fs, name) {
+        return Err(format!("{} {} is already installed", entry.name, entry.version));
+    }
+    let (packages, files) = install_from_cache(fs, &entry.package)?;
+    let msg = format!(
+        "[store] installed {} {} ({} packages, {} files)",
+        entry.name, entry.version, packages, files
+    );
+    kprintln!("{}", msg);
+    Ok(msg)
+}
+
+/// Remove an installed app: its /apps/<name>/ files and status record,
+/// refusing when another installed package still depends on it.
+pub(crate) fn store_remove_app(
+    fs: &mut crate::ramfs::Ramfs,
+    name: &str,
+) -> Result<String, String> {
+    let installed = installed_packages(fs);
+    let in_status = installed.iter().any(|c| c.package == name);
+    let prefix = format!("/apps/{}/", name);
+    let files: Vec<String> = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.starts_with(&prefix))
+        .collect();
+    if !in_status && files.is_empty() {
+        return Err(format!("{} is not installed", name));
+    }
+    for other in &installed {
+        if other.package == name {
+            continue;
+        }
+        let needed = dependency_names(&other.depends).iter().any(|d| d == name)
+            || dependency_names(&other.pre_depends).iter().any(|d| d == name);
+        if needed {
+            return Err(format!("{} is required by {}", name, other.package));
+        }
+    }
+    for p in &files {
+        fs.remove(p);
+    }
+    if in_status {
+        let remaining: Vec<&crate::pkg::Control> = installed
+            .iter()
+            .filter(|c| c.package != name)
+            .collect();
+        if remaining.is_empty() {
+            fs.remove("/var/lib/dpkg/status");
+        } else {
+            let mut text = String::new();
+            for c in remaining {
+                text.push_str(&crate::pkg::status_record(c));
+            }
+            fs.put("/var/lib/dpkg/status", text.as_bytes());
+        }
+    }
+    let msg = format!("[store] removed {} ({} files)", name, files.len());
+    kprintln!("{}", msg);
+    Ok(msg)
+}
+
+/// Toggle install/remove from the GUI store window.
+pub(crate) fn store_toggle(name: &str) -> Result<String, String> {
+    let fs = crate::ramfs::ramfs();
+    if store_is_installed_fs(fs, name) {
+        store_remove_app(fs, name)
+    } else {
+        store_install_app(fs, name)
+    }
+}
+
+fn store_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
+    let rest = rest.trim();
+    let (sub, arg) = match rest.split_once(char::is_whitespace) {
+        Some((a, b)) => (a, b.trim()),
+        None => (rest, ""),
+    };
+    let entries = store_entries();
+    match sub {
+        "" | "list" => {
+            let mut count = 0usize;
+            for e in &entries {
+                let is = store_is_installed_fs(fs, &e.name);
+                if is {
+                    count += 1;
+                }
+                shell_out(&crate::store::line(e, is));
+            }
+            shell_out(&format!("[store] {} apps, {} installed", entries.len(), count));
+        }
+        "search" => {
+            if arg.is_empty() {
+                shell_out("usage: store search <term>");
+                return;
+            }
+            let hits = crate::store::search(&entries, arg);
+            if hits.is_empty() {
+                shell_out(&format!("[store] no apps match '{}'", arg));
+                return;
+            }
+            for e in &hits {
+                let is = store_is_installed_fs(fs, &e.name);
+                shell_out(&crate::store::line(e, is));
+            }
+            shell_out(&format!("[store] {} match(es) for '{}'", hits.len(), arg));
+        }
+        "info" => {
+            if arg.is_empty() {
+                shell_out("usage: store info <name>");
+                return;
+            }
+            match crate::store::find(&entries, arg) {
+                Some(e) => {
+                    let is = store_is_installed_fs(fs, &e.name);
+                    for l in crate::store::info_lines(e, is) {
+                        shell_out(&l);
+                    }
+                }
+                None => shell_out(&format!("[store] no such app: {}", arg)),
+            }
+        }
+        "install" => {
+            if arg.is_empty() {
+                shell_out("usage: store install <name>");
+                return;
+            }
+            match store_install_app(fs, arg) {
+                Ok(msg) => shell_out(&msg),
+                Err(e) => shell_out(&format!("[store] {}", e)),
+            }
+        }
+        "remove" => {
+            if arg.is_empty() {
+                shell_out("usage: store remove <name>");
+                return;
+            }
+            match store_remove_app(fs, arg) {
+                Ok(msg) => shell_out(&msg),
+                Err(e) => shell_out(&format!("[store] {}", e)),
+            }
+        }
+        "open" | "gui" => {
+            if crate::gui::open_store() {
+                shell_out("[store] opened App Store window");
+            } else {
+                shell_out("[store] GUI not available");
+            }
+        }
+        _ => shell_out("usage: store [list|search <term>|info <name>|install <name>|remove <name>|open]"),
+    }
+}
+
+fn current_version(fs: &crate::ramfs::Ramfs) -> String {
+    fs.read_string(RELEASE_PATH)
+        .and_then(|t| crate::update::parse_release(&t))
+        .unwrap_or_else(|| String::from("unknown"))
+}
+
+fn update_bundles(fs: &crate::ramfs::Ramfs) -> Vec<String> {
+    let mut paths: Vec<String> = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.starts_with(UPDATE_DIR) && p.ends_with(".pupd"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn update_check(fs: &crate::ramfs::Ramfs) {
+    let cur = current_version(fs);
+    let paths = update_bundles(fs);
+    if paths.is_empty() {
+        shell_out("[update] no update bundles in /var/cache/parsa/updates/");
+        return;
+    }
+    let mut available = 0usize;
+    for p in &paths {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        let Some(bytes) = fs.read(p) else { continue };
+        match crate::update::verify(bytes) {
+            Ok(u) => {
+                if crate::update::version_gt(&u.version, &cur) {
+                    available += 1;
+                    shell_out(&format!(
+                        "[update] available: {} (version {}, {} files) - {}",
+                        name, u.version, u.records.len(), u.release
+                    ));
+                } else {
+                    shell_out(&format!(
+                        "[update] {}: version {} is not newer than {} (already applied)",
+                        name, u.version, cur
+                    ));
+                }
+            }
+            Err(e) => shell_out(&format!("[update] rejected {}: {}", name, e)),
+        }
+    }
+    shell_out(&format!(
+        "[update] {} bundle(s), {} available for {}",
+        paths.len(), available, cur
+    ));
+}
+
+fn update_status(fs: &crate::ramfs::Ramfs) {
+    let cur = current_version(fs);
+    shell_out(&format!("[update] system version {} ({})", cur, RELEASE_PATH));
+    match fs.read_string(UPDATE_STATE) {
+        Some(text) => match crate::update::parse_state(&text) {
+            Ok((prev, entries)) => {
+                let backed_up = entries.iter().filter(|e| e.existed).count();
+                shell_out(&format!(
+                    "[update] active update from {} (rollback available: {} files, {} backed up)",
+                    prev, entries.len(), backed_up
+                ));
+            }
+            Err(e) => shell_out(&format!("[update] state unreadable: {}", e)),
+        },
+        None => shell_out("[update] no active update (rollback unavailable)"),
+    }
+    for p in update_bundles(fs) {
+        shell_out(&format!("[update] bundle: {}", p));
+    }
+}
+
+fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
+    if arg.is_empty() {
+        return Err(String::from("usage: update apply <file.pupd>"));
+    }
+    let path = crate::ramfs::normalize(arg);
+    let bytes = fs
+        .read(&path)
+        .ok_or_else(|| format!("no such update bundle: {}", path))?
+        .to_vec();
+    let u = crate::update::verify(&bytes).map_err(|e| format!("{}: {}", path, e))?;
+    if fs.read(UPDATE_STATE).is_some() {
+        return Err(String::from("an update is already active; run 'update rollback' first"));
+    }
+    let cur = current_version(fs);
+    if !crate::update::version_gt(&u.version, &cur) {
+        return Err(format!(
+            "version {} is not newer than installed {}",
+            u.version, cur
+        ));
+    }
+    let mut entries: Vec<crate::update::StateEntry> = Vec::new();
+    for (i, r) in u.records.iter().enumerate() {
+        let old = fs.read(&r.path).map(|b| b.to_vec());
+        let existed = old.is_some();
+        if let Some(data) = old {
+            fs.put(&crate::update::backup_path(i), &data);
+        }
+        entries.push(crate::update::StateEntry {
+            path: r.path.clone(),
+            existed,
+        });
+    }
+    let has_release = u.records.iter().any(|r| r.path == RELEASE_PATH);
+    if !has_release {
+        let idx = u.records.len();
+        let old = fs.read(RELEASE_PATH).map(|b| b.to_vec());
+        let existed = old.is_some();
+        if let Some(data) = old {
+            fs.put(&crate::update::backup_path(idx), &data);
+        }
+        entries.push(crate::update::StateEntry {
+            path: String::from(RELEASE_PATH),
+            existed,
+        });
+    }
+    let mut updated = 0usize;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for (i, r) in u.records.iter().enumerate() {
+        match &r.action {
+            crate::update::Action::Write(data) => {
+                fs.put(&r.path, data);
+                if entries[i].existed {
+                    updated += 1;
+                } else {
+                    added += 1;
+                }
+            }
+            crate::update::Action::Delete => {
+                if fs.remove(&r.path) {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    if !has_release {
+        fs.put(RELEASE_PATH, crate::update::release_file(&u.version).as_bytes());
+    }
+    fs.put(
+        UPDATE_STATE,
+        crate::update::format_state(&cur, &entries).as_bytes(),
+    );
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    shell_out(&format!(
+        "[update] verified {} (version {}, {} records) - {}",
+        name, u.version, u.records.len(), u.release
+    ));
+    shell_out(&format!(
+        "[update] applied: {} updated, {} added, {} removed",
+        updated, added, removed
+    ));
+    shell_out(&format!("[update] system version {} -> {}", cur, u.version));
+    Ok(())
+}
+
+fn update_rollback(fs: &mut crate::ramfs::Ramfs) -> Result<(), String> {
+    let state_text = fs
+        .read_string(UPDATE_STATE)
+        .ok_or_else(|| String::from("no active update to roll back"))?;
+    let (prev, entries) =
+        crate::update::parse_state(&state_text).map_err(|e| format!("state: {}", e))?;
+    let cur = current_version(fs);
+    let mut restored = 0usize;
+    for (i, e) in entries.iter().enumerate().rev() {
+        if e.existed {
+            let backup = crate::update::backup_path(i);
+            let data = fs
+                .read(&backup)
+                .ok_or_else(|| format!("missing backup file {}", backup))?
+                .to_vec();
+            fs.put(&e.path, &data);
+            fs.remove(&backup);
+            restored += 1;
+        } else {
+            fs.remove(&e.path);
+        }
+    }
+    fs.put(RELEASE_PATH, crate::update::release_file(&prev).as_bytes());
+    fs.remove(UPDATE_STATE);
+    shell_out(&format!(
+        "[update] rolled back {} -> {} ({} files restored)",
+        cur, prev, restored
+    ));
+    Ok(())
+}
+
+fn update_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
+    let rest = rest.trim();
+    let (sub, arg) = match rest.split_once(char::is_whitespace) {
+        Some((a, b)) => (a, b.trim()),
+        None => (rest, ""),
+    };
+    match sub {
+        "" => {
+            update_status(fs);
+            update_check(fs);
+        }
+        "check" => update_check(fs),
+        "status" => update_status(fs),
+        "apply" => {
+            if let Err(e) = update_apply(fs, arg) {
+                shell_out(&format!("[update] apply failed: {}", e));
+            }
+        }
+        "rollback" => {
+            if let Err(e) = update_rollback(fs) {
+                shell_out(&format!("[update] rollback failed: {}", e));
+            }
+        }
+        _ => shell_out("usage: update [check|status|apply <file>|rollback]"),
+    }
 }
 
 /// Run ParsaLang bytecode on the in-kernel VM (milestone 15 for

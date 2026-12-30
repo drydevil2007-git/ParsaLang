@@ -104,7 +104,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 27 files seeded",
+        "ramfs: 32 files seeded",
         "[shell] package format: deb",
         "[shell]   Package: hello-parsa 1.0 (arm64)",
         "Depends: parsa-runtime (>= 1.0)",

@@ -38,6 +38,8 @@ use crate::*;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+
+use alloc::string::ToString;
 use core::sync::atomic::AtomicBool;
 use alloc::vec::Vec;
 
@@ -420,6 +422,7 @@ enum WinKind {
     Viewer,
     Settings,
     Browser,
+    Store,
 }
 
 impl WinKind {
@@ -429,6 +432,7 @@ impl WinKind {
             WinKind::Viewer => "viewer",
             WinKind::Settings => "settings",
             WinKind::Browser => "browser",
+            WinKind::Store => "store",
         }
     }
 }
@@ -541,6 +545,23 @@ impl GuiState {
         serial_line("[gui]", &format!("open settings (id {})", id));
     }
 
+    fn open_store(&mut self) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.kind == WinKind::Store) {
+            w.minimized = false;
+            let id = w.id;
+            self.raise(id);
+            serial_line("[gui]", "store raise");
+            return;
+        }
+        let id = self.alloc_id();
+        self.windows.push(Window {
+            id, kind: WinKind::Store,
+            title: String::from("App Store - فروشگاه برنامه"),
+            path: String::new(), x: 460, y: 110, w: 700, h: 440, minimized: false,
+        });
+        serial_line("[gui]", &format!("open store (id {})", id));
+    }
+
     fn terminal_open(&self) -> bool {
         self.windows.iter().any(|w| w.kind == WinKind::Terminal)
     }
@@ -620,6 +641,16 @@ impl GuiState {
         serial_line("[gui]", &format!("open browser (id {})", id));
         Some(id)
     }
+}
+
+/// Open (or raise) the App Store window (milestone 30).
+pub(crate) fn open_store() -> bool {
+    if unsafe { GUI_STATE.is_null() } {
+        return false;
+    }
+    state().open_store();
+    mark_dirty();
+    true
 }
 
 /// Open (or retarget + raise) the browser window for `url`.
@@ -1270,6 +1301,92 @@ fn draw_browser(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1:
     let _ = win;
 }
 
+
+// ---------------------------------------------------------------------
+// Milestone 30: App Store window (catalog cards + install/remove
+// buttons). Geometry helpers are shared by draw_store and store_click.
+
+const STORE_ROW_H: i32 = 72;
+const STORE_HEADER_H: i32 = 64;
+const STORE_BTN_W: i32 = 112;
+const STORE_BTN_H: i32 = 34;
+const STORE_COLORS: [u32; 4] = [0x0A84FF, 0x5856D6, 0x30D158, 0xFF9F0A];
+
+fn store_row_y(win: &Window, idx: usize) -> i32 {
+    win.y + TITLE_H + 4 + STORE_HEADER_H + idx as i32 * STORE_ROW_H
+}
+
+fn store_btn_rect(win: &Window, idx: usize) -> (i32, i32, i32, i32) {
+    let x = win.x + win.w - 12 - 12 - STORE_BTN_W;
+    let y = store_row_y(win, idx) + (STORE_ROW_H - 12 - STORE_BTN_H) / 2;
+    (x, y, STORE_BTN_W, STORE_BTN_H)
+}
+
+fn draw_store(_st: &GuiState, win: &Window, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
+    scr_rrect(cx0, cy0, cx1 - cx0, cy1 - cy0, 14, 0x000000, 96);
+    let entries = crate::store::catalog();
+    let mut installed_count = 0usize;
+    for e in &entries {
+        if crate::shell::store_is_installed(&e.name) {
+            installed_count += 1;
+        }
+    }
+    scr_text(win.x + 26, cy0 + 32, TEXT, "ParsaOS App Store");
+    let sub = format!(
+        "{} apps - {} installed - files under /apps/<name>/",
+        entries.len(),
+        installed_count
+    );
+    scr_text_s(win.x + 26, cy0 + 54, MUTED, &sub, 1, 2);
+    let row_x = win.x + 16;
+    let row_w = win.w - 32;
+    for (i, e) in entries.iter().enumerate() {
+        let y = store_row_y(win, i);
+        let h = STORE_ROW_H - 12;
+        let installed = crate::shell::store_is_installed(&e.name);
+        scr_rrect(row_x, y, row_w, h, 12, 0xFFFFFF, 12);
+        let tile = STORE_COLORS[i % STORE_COLORS.len()];
+        scr_rrect(row_x + 10, y + 10, 40, 40, 10, tile, 255);
+        let letter = e.name.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
+        let lw = text_width(&letter);
+        scr_text(row_x + 10 + (40 - lw) / 2, y + 36, TEXT, &letter);
+        scr_text(row_x + 64, y + 26, TEXT, &e.title);
+        let state = if installed { "installed" } else { "available" };
+        let info = format!("{} {} - {} - {}", e.name, e.version, e.category, state);
+        scr_text_s(row_x + 64, y + 46, MUTED, &info, 1, 2);
+        let (bx, by, bw, bh) = store_btn_rect(win, i);
+        let fill = if installed { 0x3A3A42 } else { 0x1E7A46 };
+        scr_rrect(bx, by, bw, bh, 10, fill, 255);
+        scr_rframe(bx, by, bw, bh, 10, 0xFFFFFF, 40);
+        let label = if installed { "Remove" } else { "Install" };
+        let tw = text_width_s(label, 1, 2);
+        scr_text_s(bx + (bw - tw) / 2, by + bh / 2 + 5, TEXT, label, 1, 2);
+    }
+    let hint = "Click Install / Remove to change the app set";
+    scr_text_s(win.x + 26, cy1 - 8, FAINT, hint, 1, 2);
+}
+
+/// Store window button clicks: toggle install/remove for the row.
+fn store_click(st: &mut GuiState, win_id: u32, x: i32, y: i32) -> bool {
+    let Some(win) = st.find(win_id) else { return false };
+    if win.kind != WinKind::Store {
+        return false;
+    }
+    let entries = crate::store::catalog();
+    for (i, e) in entries.iter().enumerate() {
+        let (bx, by, bw, bh) = store_btn_rect(win, i);
+        if x >= bx && x < bx + bw && y >= by && y < by + bh {
+            match crate::shell::store_toggle(&e.name) {
+                Ok(msg) => serial_line("[store]", msg.strip_prefix("[store] ").unwrap_or(&msg)),
+                Err(err) => serial_line("[store]", &format!("failed: {}", err)),
+            }
+            mark_dirty();
+            return true;
+        }
+    }
+    false
+}
+
 /// Draw a shaped, bidi-ordered line at scale `num/den` of the 36px
 /// atlas; RTL lines align to `right`, LTR to `left`.
 fn draw_styled_line(
@@ -1386,6 +1503,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
         WinKind::Viewer => (0x0A84FF, "F"),
         WinKind::Settings => (0x3A3A42, "S"),
         WinKind::Browser => (0x5856D6, "B"),
+        WinKind::Store => (0x30D158, "A"),
     };
     scr_rrect(win.x + 16, win.y + 10, 28, 28, 8, chip, 255);
     scr_rframe(win.x + 16, win.y + 10, 28, 28, 8, 0xFFFFFF, 40);
@@ -1420,6 +1538,7 @@ fn draw_window(st: &GuiState, win: &Window, focused: bool) {
         WinKind::Viewer => draw_viewer(st, win, cx0, cy0, cx1, cy1),
         WinKind::Settings => draw_settings(st, win, cx0, cy0, cx1, cy1),
         WinKind::Browser => draw_browser(st, win, cx0, cy0, cx1, cy1),
+        WinKind::Store => draw_store(st, win, cx0, cy0, cx1, cy1),
     }
     reset_clip();
 }
@@ -1582,6 +1701,9 @@ fn on_mouse_down(st: &mut GuiState) {
     st.raise(id);
     serial_line("[gui]", &format!("focus {} (id {})", name, id));
     if settings_click(st, id, x, y) {
+        return;
+    }
+    if store_click(st, id, x, y) {
         return;
     }
     if titlebar {

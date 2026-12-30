@@ -1,7 +1,9 @@
-# ParsaOS
+# ParsaLang
 
-A desktop operating system built from scratch in Rust, multi-architecture
-from day one, with its own programming language for applications.
+ParsaLang is the public home of the **ParsaOS** desktop operating system
+and its **ParsaLang** application language: a desktop OS built from
+scratch in Rust, multi-architecture from day one, with its own
+programming language for applications.
 
 Inspired by justOS (which proved a small team + AI can build a real OS),
 but an independent design: our kernel, our language, our rules. Some

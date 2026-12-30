@@ -1,4 +1,4 @@
-name: ParsaOS CI
+name: ParsaLang CI
 
 on:
   push:

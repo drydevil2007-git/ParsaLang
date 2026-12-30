@@ -23,7 +23,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KERNEL = os.path.join(HERE, "target/x86_64-unknown-none/release/parsaos-x86_64")
+KERNEL = os.path.join(HERE, "target/parsaos-x86_64-qemu")  # .multiboot stripped, see Makefile
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
     HERE, "../../../docs/screenshot-m26.png")
 SOCK = "/tmp/parsaos-qmp-x86.sock"

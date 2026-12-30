@@ -36,6 +36,11 @@ global_asm!(
     .long 0x00000006
     .long -(0x1BADB002 + 0x00000006)
     .long 0
+    .long 0
+    .long 0
+    .long 0
+    .long 0
+    .long 0
     .long 1280
     .long 720
     .long 32

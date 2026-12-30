@@ -13,6 +13,16 @@ files keep their attribution headers and are listed here:
 | `kernel/text/rtl.rs` | `system/libs/justgfx/src/rtl.rs` | Removed the justOS font-atlas dependency (`crate::extra::Extra` / `LETTERS`); `ours()` made public; upstream `rtl_cases.txt` test replaced with self-contained tests; shaping/bidi logic otherwise unchanged |
 | `kernel/input/keymap_fa.rs` | `system/kernel/src/dev/keymap.rs` | Extracted only the Persian ISIRI 9147 tables (`FA`, `FA_LETTERS`, `COMMON`) as data; no driver/translate logic. The Fa layout was originally contributed to justOS by Diti (justOS PR #28) |
 
+## ParsaLang
+
+ParsaLang — the application language in `lang/` (lexer, parser,
+interpreter, PBC1 bytecode compiler and both VMs, including the
+in-kernel `kernel/arch/aarch64/src/vm.rs`) — is an **original,
+independent implementation**: no justOS-derived code and no
+third-party crate dependencies. The justOS-derived files listed in the
+table above are OS text/keymap components (`kernel/text/rtl.rs`,
+`kernel/input/keymap_fa.rs`), not parts of the language.
+
 ## Design
 
 The desktop look (milestone 17) follows justOS's published design

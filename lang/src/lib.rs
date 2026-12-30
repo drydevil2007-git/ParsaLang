@@ -1,5 +1,6 @@
-//! ParsaLang (working name) — the ParsaOS app language.
-//! See `lang/README.md` and `lang/DESIGN.md`.
+//! ParsaLang — the independent, zero-dependency ParsaOS app language.
+//! See `lang/SYNTAX.md` (syntax reference), `lang/README.md` and
+//! `lang/DESIGN.md`.
 //!
 //! One frontend, two engines (M16 unification): `lexer`/`parser`
 //! produce the shared `ast` tree; the tree-walking interpreter

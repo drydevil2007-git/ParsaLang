@@ -3,7 +3,7 @@
 Goal: a language for writing native apps for our OS. Simple enough to learn
 in a weekend, safe enough that apps can't crash the system, fast enough for GUI.
 
-## Open questions for Diti
+## Open questions for the author
 
 1. Syntax flavour: Rust-like, Python-like, or something new?
 2. Typing: static (compiler checks) or dynamic (flexible, slower)?
@@ -45,7 +45,7 @@ window("شمارنده"):
 
 ## Decision (2026-12-28): hybrid
 
-Diti chose a combination: simple to write like a scripting language,
+The author chose a combination: simple to write like a scripting language,
 strong underneath like Rust.
 
 - Friendly, readable syntax; type inference so annotations are optional
@@ -71,16 +71,21 @@ app Counter {
 ## Prototype (Milestone 12)
 
 The core language (everything except the declarative `app`/`view` UI
-layer) now runs as a host interpreter: see `lang/README.md`. Working
-name "ParsaLang", extension `.parsa` — both for Diti to decide.
+layer) now runs as a host interpreter: see `lang/README.md`. Final
+name **ParsaLang**, extension `.parsa` (compiled bytecode `.pbc`).
 Since M15 it also compiles to `PBC1` bytecode for the in-kernel VM,
 and since M16 interpreter and compiler share one frontend
 (lexer/parser/AST); the compiler rejects constructs outside the
 bytecode subset with positioned errors.
 
+The language is an independent, zero-dependency implementation: all
+code in `lang/` (and the in-kernel `vm.rs`) is original ParsaLang work,
+with no justOS-derived code. The full syntax reference is in
+[`SYNTAX.md`](SYNTAX.md) and [`SYNTAX.fa.md`](SYNTAX.fa.md).
+
 ## Future: inline assembly (`asm`) — to decide
 
-Diti wants assembly available too («از زبان اسمبلی هم استفاده کن»).
+The author wants assembly available too («از زبان اسمبلی هم استفاده کن»).
 Design direction, **not implemented**: an explicit `unsafe asm
 <arch> { ... }` escape hatch with per-architecture blocks
 (`aarch64`, `x86_64`, ...; a portable fallback required when no

@@ -1,8 +1,14 @@
-# ParsaLang (working name) — the ParsaOS app language
+# ParsaLang — the independent ParsaOS app language
 
-> **Name status:** "ParsaLang" and the `.parsa` file extension are a
-> *working name* chosen for this prototype. Diti decides the real name;
-> renaming later is a find-and-replace. The OS stays ParsaOS either way.
+> **Name:** ParsaLang, file extension `.parsa` (compiled bytecode `.pbc`).
+> ParsaLang is an **independent, zero-dependency language**: its lexer,
+> parser, interpreter, PBC1 compiler and both VMs in this directory are
+> original ParsaLang code — no code is copied from justOS or any other
+> project, and the crate has no third-party dependencies. The OS stays
+> ParsaOS; the language stands on its own.
+>
+> Complete syntax reference: [`SYNTAX.md`](SYNTAX.md) (English) and
+> [`SYNTAX.fa.md`](SYNTAX.fa.md) (فارسی).
 
 **One frontend, two engines** (no dependencies). Since the M16
 unification there is exactly one lexer/parser/AST
@@ -114,7 +120,8 @@ listed under "Compiler + bytecode VM" below.
   one-character string; `len` counts characters, not bytes.
 - **Builtins**: `print(...)` (space-separated, newline; zero arguments
   prints an empty line), `len`, `str`, `int`, `float`, `type_of`,
-  `push`.
+  `push`. See [`SYNTAX.md`](SYNTAX.md) for the full syntax and semantics
+  reference (including the compiled-subset differences).
 - **Comments**: `//` line, `#` line, and `/* ... */` block, everywhere.
   Semicolons optional.
 - **Errors**: lex/parse/runtime/compile errors all carry line + column,
@@ -270,7 +277,7 @@ it in QEMU (screenshot `docs/screenshot-m15.png`).
 
 ## Future: inline assembly (`asm`) — design note only
 
-Diti asked for assembly support too («از زبان اسمبلی هم استفاده کن»).
+The author asked for assembly support too («از زبان اسمبلی هم استفاده کن»).
 Not implemented, and deliberately not in the prototype yet; this is
 the sketch to decide from later:
 

@@ -5,7 +5,7 @@ use parsalang::interp::Interpreter;
 use std::io::{BufRead, Read, Write};
 
 const USAGE: &str = "\
-ParsaLang (working name) — ParsaOS app language prototype
+ParsaLang — the independent ParsaOS app language
 
 Usage:
   parsalang <file.parsa>   run a program file

@@ -111,7 +111,7 @@ def main():
     print(log2, end="")
 
     checks1 = [
-        "ramfs: 33 files seeded",
+        "ramfs: 34 files seeded",
         "[shell] [db] ok: table customers created",
         "[shell] [db] ok: 3 rows inserted into customers",
         "[shell] [db] id | name | city",
@@ -141,10 +141,10 @@ def main():
         "[dongle] valid license for parsa-accounting (ParsaSoft)",
         "[shell] dongle: INVALID license (signature verification failed): dongle missing or tampered",
         "[dongle] rejected /etc/parsa-dongle-bad.lic: signature verification failed",
-        "[shell] synced 34 files (",
+        "[shell] synced 35 files (",
     ]
     checks2 = [
-        "pfs: loaded 34 files (",
+        "pfs: loaded 35 files (",
         "[db] loaded 1 table(s) from /var/lib/parsadb",
         "[shell] table customers (3 columns, 3 rows)",
         "[shell] [db] name | city",

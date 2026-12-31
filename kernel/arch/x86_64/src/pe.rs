@@ -23,6 +23,7 @@ static ISOLATION_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/iso
 static PARSA_UI_DLL: &[u8] = include_bytes!("../../../../apps/hello-windows/parsa_ui.dll");
 static WINLIB_DLL: &[u8] = include_bytes!("../../../../apps/hello-windows/winlib.dll");
 static WINAPP_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/winapp.exe");
+static REALWIN_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/realwin.exe");
 const SYS_WRITE_CONSOLE_A: u32 = 0;
 const SYS_GET_STD_HANDLE: u32 = 1;
 const SYS_EXIT_PROCESS: u32 = 2;
@@ -71,7 +72,11 @@ const SYS_MESSAGE_BOX_A: u32 = 44;
 const SYS_GET_MODULE_FILE_NAME_A: u32 = 45;
 const SYS_SET_WINDOW_TEXT_A: u32 = 46;
 const SYS_CALLBACK_RETURN: u32 = 47;
-const SYS_COUNT: u32 = 48;
+const SYS_TEXT_OUT_A: u32 = 48;
+const SYS_GET_DC: u32 = 49;
+const SYS_RELEASE_DC: u32 = 50;
+const SYS_TRANSLATE_MESSAGE: u32 = 51;
+const SYS_COUNT: u32 = 52;
 static mut CURRENT_HWND: u64 = 1;
 static mut LAST_ERROR: u32 = 0;
 static mut PROCESS_NAME: [u8; 32] = [0; 32];
@@ -410,8 +415,12 @@ fn builtin_lookup(dll: &str, func: &str) -> Option<u32> {
             "CreateWindowExA" => Some(SYS_CREATE_WINDOW_EX_A),
             "ShowWindow" => Some(SYS_SHOW_WINDOW),
             "UpdateWindow" => Some(SYS_UPDATE_WINDOW),
-            "GetMessageW" => Some(SYS_GET_MESSAGE_W),
-            "DispatchMessageW" => Some(SYS_DISPATCH_MESSAGE_W),
+            "GetMessageW" | "GetMessageA" => Some(SYS_GET_MESSAGE_W),
+            "DispatchMessageW" | "DispatchMessageA" => Some(SYS_DISPATCH_MESSAGE_W),
+            "TranslateMessage" => Some(SYS_TRANSLATE_MESSAGE),
+            "GetDC" => Some(SYS_GET_DC),
+            "ReleaseDC" => Some(SYS_RELEASE_DC),
+            "TextOutA" => Some(SYS_TEXT_OUT_A),
             "PostQuitMessage" => Some(SYS_POST_QUIT_MESSAGE),
             "DefWindowProcW" => Some(SYS_DEF_WINDOW_PROC_W),
             "DefWindowProcA" => Some(SYS_DEF_WINDOW_PROC_A),
@@ -428,6 +437,13 @@ fn builtin_lookup(dll: &str, func: &str) -> Option<u32> {
             "GetSystemMetrics" => Some(SYS_GET_SYSTEM_METRICS),
             "RegisterClassExW" => Some(SYS_REGISTER_CLASS_EX_W),
             "RegisterClassExA" => Some(SYS_REGISTER_CLASS_EX_A),
+            _ => None,
+        };
+    }
+    if name.eq_ignore_ascii_case("gdi32") {
+        return match func {
+            "TextOutA" => Some(SYS_TEXT_OUT_A),
+            "TextOutW" => Some(SYS_TEXT_OUT_W),
             _ => None,
         };
     }
@@ -749,6 +765,7 @@ pub(crate) fn run_all() {
     run_and_report(HELLO_EXE, "hello.exe");
     run_and_report(ISOLATION_EXE, "isolation.exe");
     run_and_report(WINAPP_EXE, "winapp.exe");
+    run_and_report(REALWIN_EXE, "realwin.exe");
     run_and_report(WINGUI_EXE, "wingui.exe");
 }
 // --- Syscall dispatch ---
@@ -940,6 +957,9 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             kprintln!("[win32] UpdateWindow(hwnd {})", a1);
             1
         }
+        SYS_TRANSLATE_MESSAGE => 1,
+        SYS_GET_DC => 1,
+        SYS_RELEASE_DC => 1,
         SYS_GET_MESSAGE_W => {
             let msg_ptr = a1;
             loop {
@@ -1012,6 +1032,25 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             let hwnd = unsafe { CURRENT_HWND };
             desktop::win_text_line(hwnd, y as usize, text);
             kprintln!("[win32] TextOutW hdc={} x={} y={} \"{}\"", hdc, x, y, text);
+            1
+        }
+        SYS_TEXT_OUT_A => {
+            let hdc = a1;
+            let x = a2;
+            let y = a3;
+            let str_va = a4;
+            let len = stack_arg(f, 4).unwrap_or(0);
+            let mut tmp = [0u8; 256];
+            let n = if len > 0 {
+                let take = (len as usize).min(tmp.len());
+                if usermode::copy_from_user(str_va, &mut tmp[..take]) { take } else { 0 }
+            } else {
+                read_ansi_into(str_va, &mut tmp)
+            };
+            let text = core::str::from_utf8(&tmp[..n]).unwrap_or("");
+            let hwnd = unsafe { CURRENT_HWND };
+            desktop::win_text_line(hwnd, y as usize, text);
+            kprintln!("[win32] TextOutA hdc={} x={} y={} \"{}\"", hdc, x, y, text);
             1
         }
         SYS_MESSAGE_BOX_W => {

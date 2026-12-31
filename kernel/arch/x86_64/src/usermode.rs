@@ -298,6 +298,18 @@ pub(crate) fn restore_kernel_cr3() {
 /// and NX in EFER, and point LSTAR at the syscall entry stub.
 pub(crate) fn init() {
     unsafe {
+        // Enable SSE/SSE2 for compiled ring-3 code (real MinGW/UCRT
+        // binaries use pxor/movaps for zeroing and copies): clear
+        // CR0.EM, set CR0.MP, and set CR4.OSFXSR + OSXMMEXCPT.
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+        cr0 &= !(1 << 2);
+        cr0 |= 1 << 1;
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack));
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        cr4 |= (1 << 9) | (1 << 10);
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
         let cr3: u64;
         asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
         KERNEL_CR3.store(cr3, Ordering::Relaxed);

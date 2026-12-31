@@ -1,3 +1,55 @@
+# ParsaLang v0.25.0
+
+Real-hardware preparation and real-application compatibility on top of
+v0.24.0.
+
+## Highlights
+
+- **Real compiled Windows PE support** — `apps/hello-windows/realwin.c` is
+  compiled by zig cc (x86_64-windows-gnu, mingw-w64 headers, no CRT) into a
+  7.7 KB PE with 4 sections and 22 imports from KERNEL32/USER32/GDI32.
+  ParsaOS runs its real Win32 message loop: `RegisterClassExA`,
+  `CreateWindowExA`, `GetMessageA`, `TranslateMessage`, `DispatchMessageA`
+  with a `WndProc` callback, `TextOutA` (new ANSI GDI path), `GetDC`/
+  `ReleaseDC`, `VirtualAlloc`, `HeapAlloc`, `CreateFileA`/`WriteFile`,
+  `GetModuleHandleA` and `ExitProcess(7)`. The kernel now enables SSE/SSE2
+  (CR0/CR4) so compiled ring-3 code works.
+- **Real musl libc Linux binary** — `apps/hello-linux/musl.elf` is a 38 KB
+  real musl static-PIE aarch64 binary built by zig (`apps/hello-linux/musl.c`,
+  `tools/build_musl_elf.sh`): musl startup, `printf`/`snprintf`, `malloc`,
+  `fopen`/`fprintf`/`fgets`/`fclose`, `unlink` and `getpid` run on ParsaOS
+  and exit 11 in `make test-elf`.
+- **Physical-PC readiness (x86_64)**:
+  - HDA ranks Intel/AMD chipset controllers above GPU HDMI/DP audio
+    functions (a desktop enumerates the GPU function first), prefers
+    Realtek codecs and line-out pins, enables HP-out drive, and aligns the
+    sample buffer to 128 bytes.
+  - xHCI performs the `USBLEGSUP` BIOS handoff, scans every root port and
+    skips non-keyboard devices until a HID boot keyboard is found.
+  - Both drivers map firmware 64-bit BARs above 4 GiB with uncached 2 MiB
+    identity pages instead of forcing BARs below 4 GiB; GRUB also requests
+    1920x1080/1600x900/1366x768 modes.
+  - `tools/write_usb.py` lists removable USB disks and writes the
+    isohybrid ISO/BIOS image with confirmation and read-back verification;
+    `tools/hw_report.ps1` collects PC hardware facts; `docs/HARDWARE.md`
+    records the test matrix, the inspected ASUS PRIME H610M-K D4 /
+    i3-12100F / RX 580 / Realtek ALC897 / Intel xHCI 7ae0 machine and the
+    physical boot checklist.
+- **CI** — `realwin.exe` is exercised in `test-desktop`, `test-usb`,
+  `test-bios`, `test-iso` and `test-iso-uefi`; `/musl.elf` is exercised in
+  `test-elf`; the QMP connect race fix from v0.24.0 remains.
+
+## Honest limits
+
+- Physical hardware has still not been booted: the USB writer and checklist
+  are ready for the user's PC, and QEMU verifies every driver path.
+- No USB hub support, single HID boot keyboard, polled xHCI/HDA.
+- Real Windows apps that depend on UCRT/msvcrt DLLs or TLS/DllMain are not
+  supported yet; real Linux binaries needing fork/exec/signals/sockets are
+  not supported yet.
+
+---
+
 # ParsaLang v0.24.0
 
 Follow-up release focused on the remaining real-hardware paths and deeper

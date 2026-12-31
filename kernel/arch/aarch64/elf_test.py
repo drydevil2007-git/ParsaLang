@@ -13,6 +13,8 @@ asserts on the serial log:
     as raw on serial
   - `run /fs.elf` (writable-fs/pipe syscall fixture) passes its
     checks and exits with code 9
+  - `run /musl.elf` (real musl libc static-PIE binary) runs stdio,
+    malloc and file I/O and exits with code 11
   - `run /samples/app.elf` (header-only sample) fails cleanly
   - a second `run /hello.elf` works too (frames reaped, no leak),
     and the shell is still alive afterwards
@@ -65,6 +67,8 @@ def main():
         command("run /hello.elf", wait=3.0)
         command("file /fs.elf")
         command("run /fs.elf", wait=3.5)
+        command("file /musl.elf")
+        command("run /musl.elf musl-arg", wait=3.5)
         command("echo shell-alive-after-elf")
         time.sleep(1.2)
         q.execute("screendump", {"filename": PPM})
@@ -84,7 +88,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 33 files seeded",
+        "ramfs: 34 files seeded",
         # file detection sees the real ELF
         "[shell] /hello.elf (",
         "[shell]   ELF 64-bit little-endian executable (aarch64)",
@@ -138,6 +142,17 @@ def main():
         "[linux] /fs.elf exited with code 9",
         "[shell] [exit code 9]",
         "[linux] pid 102 reaped (",
+        # real musl libc static-PIE fixture
+        "[shell] /musl.elf (",
+        "[real-linux] Hello from a real musl libc aarch64 binary!",
+        "[real-linux] argc=2 argv[1]=musl-arg",
+        "[real-linux] malloc works, pid=103",
+        "[real-linux] read back: hello from musl stdio",
+        "[real-linux] all real-libc checks passed, exit 11",
+        "[linux] pid 103 exit_group(11)",
+        "[linux] /musl.elf exited with code 11",
+        "[shell] [exit code 11]",
+        "[linux] pid 103 reaped (",
         "[shell] shell-alive-after-elf",
         "tick ",
     ]
@@ -147,6 +162,9 @@ def main():
     if "[hello-elf] FAIL" in log:
         failed.append("hello-elf reported FAIL")
         print("FAIL hello-elf reported FAIL")
+    if "[real-linux] fopen" in log or "[real-linux] fgets" in log:
+        failed.append("musl fixture reported FAIL")
+        print("FAIL musl fixture reported FAIL")
     if "[fs-elf] FAIL" in log:
         failed.append("fs-elf reported FAIL")
         print("FAIL fs-elf reported FAIL")

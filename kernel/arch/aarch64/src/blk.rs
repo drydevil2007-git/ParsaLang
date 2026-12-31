@@ -440,7 +440,7 @@ pub(crate) fn flush() -> Result<(), &'static str> {
 // ParsaFS1: whole-ramfs snapshot over sectors.
 
 const PFS_MAGIC: &[u8; 8] = b"PARSAFS1";
-const PFS_TOTAL_SECTORS: usize = 128; // 64 KiB snapshot area incl. header
+const PFS_TOTAL_SECTORS: usize = 512; // 256 KiB snapshot area incl. header
 const PFS_MAX_PAYLOAD: usize = (PFS_TOTAL_SECTORS - 1) * SECTOR;
 
 fn fnv1a(data: &[u8]) -> u32 {

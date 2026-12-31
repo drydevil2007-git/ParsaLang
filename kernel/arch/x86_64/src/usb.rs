@@ -101,9 +101,11 @@ fn find_xhci() -> Option<usize> {
             }
             let size = size as usize;
             let mut addr = ((orig_hi as u64) << 32) | (bar0 & !0xF) as u64;
-            let assigned = addr >= 0x1000
-                && addr + size as u64 <= 0x1_0000_0000
-                && (addr & (size as u64 - 1)) == 0;
+            let fw_ok = addr >= 0x1000 && (addr & (size as u64 - 1)) == 0;
+            let mut assigned = false;
+            if fw_ok && crate::map_mmio_2m(addr, size as u64) {
+                assigned = true;
+            }
             if !assigned {
                 let align = size.max(0x10000);
                 addr = (0xFE80_0000u64 + align as u64 - 1) & !(align as u64 - 1);
@@ -114,6 +116,10 @@ fn find_xhci() -> Option<usize> {
                 pci_write(dev, func, 0x10, addr as u32);
                 if is64 {
                     pci_write(dev, func, 0x14, (addr >> 32) as u32);
+                }
+                if !crate::map_mmio_2m(addr, size as u64) {
+                    kprintln!("[usb] cannot map assigned BAR0 {:#x}", addr);
+                    return None;
                 }
             }
             kprintln!(
@@ -127,14 +133,54 @@ fn find_xhci() -> Option<usize> {
                 if assigned { "using firmware BAR" } else { "assigned" },
                 addr
             );
-            if addr + size as u64 > 0x1_0000_0000 {
-                kprintln!("[usb] BAR above 4 GiB cannot be mapped by the identity map");
-                return None;
-            }
             return Some(addr as usize);
         }
     }
     None
+}
+
+/// xHCI extended capability USBLEGSUP (ID 2) handoff: if firmware
+/// still owns the controller (BIOS semaphore bit 16 set), claim OS
+/// ownership (bit 24) and wait for the BIOS bit to clear. Required on
+/// real Intel/AMD boards where the BIOS sets up the ports via SMM.
+fn bios_handoff(base: usize) {
+    let hcc = r32(base + 0x10);
+    let mut xecp = ((hcc >> 16) & 0xFFFF) as usize;
+    let mut guard = 0;
+    while xecp != 0 && guard < 32 {
+        let cap = base + xecp * 4;
+        let dword = r32(cap);
+        let id = dword & 0xFF;
+        let next = ((dword >> 8) & 0xFF) as usize;
+        if id == 2 {
+            let v = r32(cap);
+            if v & (1 << 16) != 0 {
+                kprintln!("[usb] BIOS owns xHCI (USBLEGSUP {:#x}), taking ownership", v);
+                w32(cap, v | (1 << 24));
+                fence();
+                let deadline = now_ms() + 1000;
+                while r32(cap) & (1 << 16) != 0 && now_ms() < deadline {
+                    core::hint::spin_loop();
+                }
+                let v2 = r32(cap);
+                if v2 & (1 << 16) != 0 {
+                    kprintln!("[usb] BIOS handoff timed out, clearing BIOS semaphore");
+                    w32(cap, v2 | (1 << 16));
+                    let d2 = now_ms() + 200;
+                    while r32(cap) & (1 << 16) != 0 && now_ms() < d2 {
+                        core::hint::spin_loop();
+                    }
+                }
+                kprintln!("[usb] USBLEGSUP now {:#x}", r32(cap));
+            }
+            return;
+        }
+        if next == 0 {
+            break;
+        }
+        xecp += next;
+        guard += 1;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -528,11 +574,27 @@ impl Xhci {
         enabled
     }
 
-    fn init(&mut self) -> bool {
-        let Some(base) = find_xhci() else {
-            kprintln!("[usb] no xHCI controller on PCI bus (run QEMU with -device qemu-xhci -device usb-kbd)");
-            return false;
-        };
+    fn controller_setup(&mut self, base: usize) -> bool {
+        self.ready = false;
+        self.cmd_enq = 0;
+        self.cmd_cycle = 1;
+        self.evt_deq = 0;
+        self.evt_cycle = 1;
+        self.ep0_enq = 0;
+        self.ep0_cycle = 1;
+        self.ep1_enq = 0;
+        self.ep1_cycle = 1;
+        self.slot = 0;
+        self.port = 0;
+        self.speed = 0;
+        self.ep1_dci = 0;
+        self.ep_addr = 0;
+        self.ep_mps = 0;
+        self.ep_interval = 0;
+        self.prev_keys = [0; 6];
+        self.shift = false;
+        self.caps = false;
+        bios_handoff(base);
         let caplen = (r32(base) & 0xFF) as usize;
         let version = ((r32(base) >> 16) & 0xFFFF) as u16;
         let hcsparams1 = r32(base + 0x04);
@@ -599,51 +661,19 @@ impl Xhci {
             return false;
         }
         kprintln!("[usb] xHCI running (polled, interrupts off)");
+        true
+    }
 
-        let mut found_port = 0u32;
-        for port in 1..=max_ports {
-            let reg = op + 0x400 + ((port - 1) as usize) * 0x10;
-            if r32(reg) & 1 == 0 {
-                continue;
-            }
-            kprintln!("[usb] port {}: device connected, resetting...", port);
-            if self.reset_port(port) {
-                found_port = port;
-                kprintln!("[usb] port {}: reset ok, enabled, speed {}", port, self.speed);
-                break;
-            } else {
-                kprintln!("[usb] port {}: reset failed", port);
-            }
-        }
-        if found_port == 0 {
-            kprintln!("[usb] no enabled device on any port");
-            return false;
-        }
-        self.port = found_port;
+    fn enumerate_port(&mut self, port: u32) -> Result<(), &'static str> {
+        self.port = port;
         while self.poll_event().is_some() {}
-        let slot = match self.enable_slot() {
-            Ok(s) => s,
-            Err(e) => {
-                kprintln!("[usb] {}", e);
-                return false;
-            }
-        };
+        let slot = self.enable_slot()?;
         self.slot = slot;
-        if let Err(e) = self.address_device() {
-            kprintln!("[usb] {}", e);
-            return false;
-        }
+        self.address_device()?;
         kprintln!("[usb] slot {} addressed (EP0 ready)", slot);
-        let n = match self.get_descriptor(1, 0, 18) {
-            Ok(n) => n,
-            Err(e) => {
-                kprintln!("[usb] GET_DESCRIPTOR(device): {}", e);
-                return false;
-            }
-        };
+        let n = self.get_descriptor(1, 0, 18)?;
         if n < 18 {
-            kprintln!("[usb] short device descriptor ({} bytes)", n);
-            return false;
+            return Err("short device descriptor");
         }
         let (vid, pid, mps0) = (
             u16::from_le_bytes([r8(self.ctrl_buf + 8), r8(self.ctrl_buf + 9)]),
@@ -651,19 +681,12 @@ impl Xhci {
             r8(self.ctrl_buf + 7),
         );
         kprintln!("[usb] device {:04x}:{:04x} (bMaxPacketSize0 {})", vid, pid, mps0);
-        if let Err(e) = self.get_descriptor(2, 0, 9) {
-            kprintln!("[usb] GET_DESCRIPTOR(config head): {}", e);
-            return false;
-        }
+        self.get_descriptor(2, 0, 9)?;
         let total_len = (r8(self.ctrl_buf + 2) as usize) | ((r8(self.ctrl_buf + 3) as usize) << 8);
         if total_len < 9 || total_len > 512 {
-            kprintln!("[usb] bad config descriptor length {}", total_len);
-            return false;
+            return Err("bad config descriptor length");
         }
-        if let Err(e) = self.get_descriptor(2, 0, total_len as u16) {
-            kprintln!("[usb] GET_DESCRIPTOR(config): {}", e);
-            return false;
-        }
+        self.get_descriptor(2, 0, total_len as u16)?;
         let cfg = unsafe { core::slice::from_raw_parts(self.ctrl_buf as *const u8, total_len) };
         let cfg_value = cfg[5];
         let mut iface_class = 0u8;
@@ -702,24 +725,20 @@ impl Xhci {
             iface_sub,
             iface_proto
         );
+        if iface_class != 3 || iface_sub != 1 || iface_proto != 1 {
+            return Err("not a HID boot keyboard (class/sub/proto != 3/1/1)");
+        }
         let Some((ep_addr, ep_mps, ep_interval)) = ep_in else {
-            kprintln!("[usb] no interrupt-IN endpoint in configuration");
-            return false;
+            return Err("no interrupt-IN endpoint in configuration");
         };
         self.ep_addr = ep_addr;
         self.ep_mps = ep_mps;
         self.ep_interval = ep_interval;
-        if let Err(e) = self.set_configuration(cfg_value) {
-            kprintln!("[usb] SET_CONFIGURATION({}): {}", cfg_value, e);
-            return false;
-        }
+        self.set_configuration(cfg_value)?;
         if let Err(e) = self.set_boot_protocol() {
             kprintln!("[usb] HID SET_PROTOCOL(boot) failed: {}", e);
         }
-        if let Err(e) = self.configure_endpoint() {
-            kprintln!("[usb] {}", e);
-            return false;
-        }
+        self.configure_endpoint()?;
         for _ in 0..4 {
             self.post_report_trb();
         }
@@ -730,7 +749,44 @@ impl Xhci {
             ep_mps,
             ep_interval
         );
-        true
+        Ok(())
+    }
+
+    fn init(&mut self) -> bool {
+        let Some(base) = find_xhci() else {
+            kprintln!("[usb] no xHCI controller on PCI bus (run QEMU with -device qemu-xhci -device usb-kbd)");
+            return false;
+        };
+        if !self.controller_setup(base) {
+            return false;
+        }
+        let max_ports = self.max_ports;
+        for port in 1..=max_ports {
+            let reg = self.op + 0x400 + ((port - 1) as usize) * 0x10;
+            if r32(reg) & 1 == 0 {
+                continue;
+            }
+            kprintln!("[usb] port {}: device connected, resetting...", port);
+            if !self.reset_port(port) {
+                kprintln!("[usb] port {}: reset failed", port);
+                continue;
+            }
+            kprintln!("[usb] port {}: reset ok, enabled, speed {}", port, self.speed);
+            match self.enumerate_port(port) {
+                Ok(()) => {
+                    self.port = port;
+                    return true;
+                }
+                Err(e) => {
+                    kprintln!("[usb] port {}: skipped ({})", port, e);
+                    if !self.controller_setup(base) {
+                        return false;
+                    }
+                }
+            }
+        }
+        kprintln!("[usb] no HID boot keyboard found on any port");
+        false
     }
 
     fn handle_report(&mut self, report: &[u8]) {

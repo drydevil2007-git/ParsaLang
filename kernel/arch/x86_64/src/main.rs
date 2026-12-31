@@ -60,6 +60,7 @@ boot_magic:
 pml4: .skip 4096
     .global pdpt
 pdpt: .skip 4096
+    .global pd
 pd:   .skip 16384
     .align 16
 stack_bottom: .skip 16384
@@ -189,6 +190,86 @@ macro_rules! kprintln {
 }
 
 pub(crate) static TICKS: AtomicU64 = AtomicU64::new(0);
+
+extern "C" {
+    static mut pdpt: [u64; 512];
+    static mut pd: [u64; 2048];
+}
+
+#[repr(align(4096))]
+struct MmioPd([u64; 512]);
+static mut MMIO_PDS: [MmioPd; 4] = [const { MmioPd([0; 512]) }; 4];
+static mut MMIO_PD_PDPT: [usize; 4] = [usize::MAX; 4];
+
+/// Identity-map an MMIO BAR range with uncached (PWT+PCD) 2 MiB pages.
+/// Below 4 GiB the boot page directory's huge entries are updated in
+/// place; above 4 GiB a page directory is taken from a small static
+/// pool and linked into the PDPT (covers up to 512 GiB). This lets
+/// real PCs keep their firmware-assigned 64-bit BARs instead of being
+/// forced into a possibly-unrouted address below 4 GiB.
+pub(crate) fn map_mmio_2m(addr: u64, size: u64) -> bool {
+    if size == 0 {
+        return true;
+    }
+    let start = addr & !0x1F_FFFF;
+    let end = addr.saturating_add(size).saturating_add(0x1F_FFFF) & !0x1F_FFFF;
+    if end < start {
+        return false;
+    }
+    unsafe {
+        let pd_ptr = core::ptr::addr_of_mut!(pd) as *mut [u64; 2048];
+        let pdpt_ptr = core::ptr::addr_of_mut!(pdpt) as *mut [u64; 512];
+        let pool = core::ptr::addr_of_mut!(MMIO_PDS) as *mut MmioPd;
+        let mut a = start;
+        while a < end {
+            if a < 0x1_0000_0000 {
+                let idx = ((a >> 21) & 0x7FF) as usize;
+                (*pd_ptr)[idx] = (a & !0x1F_FFFF) | 0x9B;
+            } else {
+                if a >= 512u64 * 1024 * 1024 * 1024 {
+                    return false;
+                }
+                if (a >> 39) & 0x1FF != 0 {
+                    return false;
+                }
+                let pdpt_idx = ((a >> 30) & 0x1FF) as usize;
+                let mut slot = usize::MAX;
+                let mut i = 0;
+                while i < 4 {
+                    if MMIO_PD_PDPT[i] == pdpt_idx {
+                        slot = i;
+                        break;
+                    }
+                    i += 1;
+                }
+                if slot == usize::MAX {
+                    let mut i = 0;
+                    while i < 4 {
+                        if MMIO_PD_PDPT[i] == usize::MAX {
+                            MMIO_PD_PDPT[i] = pdpt_idx;
+                            slot = i;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                if slot == usize::MAX {
+                    return false;
+                }
+                let table = pool.add(slot);
+                if (*pdpt_ptr)[pdpt_idx] == 0 {
+                    (*pdpt_ptr)[pdpt_idx] = (table as u64) | 0x3;
+                }
+                let idx = ((a >> 21) & 0x1FF) as usize;
+                let entries = core::ptr::addr_of_mut!((*table).0) as *mut [u64; 512];
+                (*entries)[idx] = (a & !0x1F_FFFF) | 0x9B;
+            }
+            a += 0x20_0000;
+        }
+        asm!("mov rax, cr3", "mov cr3, rax", out("rax") _, options(nostack));
+    }
+    true
+}
 
 // --- IDT ---
 #[repr(C, packed)]

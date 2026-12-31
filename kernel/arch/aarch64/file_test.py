@@ -93,7 +93,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 33 files seeded",
+        "ramfs: 34 files seeded",
         "[shell] app.deb  app.elf  app.exe  app.tar  app.tar.gz  blob.bin",
         # run /hello.pbc: real VM output from the ramfs file
         "[shell] parsa> run /hello.pbc",

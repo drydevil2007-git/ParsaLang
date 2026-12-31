@@ -68,6 +68,7 @@ const WIDGET_PIN: u32 = 4;
 const PIN_CAP_OUT: u32 = 1 << 4;
 const PIN_CAP_EAPD: u32 = 1 << 16;
 const PIN_CTL_OUT_EN: u32 = 0x40;
+const PIN_CTL_HP_EN: u32 = 0x80;
 
 // Format: 2 channels, 16-bit, 44.1 kHz base (no multiplier/divider).
 const FMT_44100_S16_STEREO: u32 = 0x4011;
@@ -84,7 +85,9 @@ static SINE: [i16; 64] = [
     -9276, -8485, -7613, -6667, -5657, -4592, -3483, -2341, -1176,
 ];
 
-static mut SAMPLES: [u8; BYTES] = [0; BYTES];
+#[repr(align(128))]
+struct Samples([u8; BYTES]);
+static mut SAMPLES: Samples = Samples([0; BYTES]);
 
 #[repr(align(128))]
 struct BdlEntry([u32; 4]);
@@ -128,8 +131,12 @@ fn pci_write(bus: u32, dev: u32, func: u32, off: u32, val: u32) {
     }
 }
 
-/// Find the Intel HDA function and return (dev, func, BAR0 base).
+/// Find an HDA controller and return (dev, func, BAR0 base). Prefers a
+/// chipset HDA function (Intel/AMD PCH) over a GPU's HDMI/DP audio
+/// function, which often enumerates first on a desktop but is not wired
+/// to the analog jacks.
 fn find_hda() -> Option<(u32, u32, usize)> {
+    let mut best: Option<(u32, u32, u32, u32, u32)> = None; // score, dev, func, id, class
     for dev in 0..32u32 {
         for func in 0..8u32 {
             let id = pci_read(0, dev, func, 0x00);
@@ -148,63 +155,83 @@ fn find_hda() -> Option<(u32, u32, usize)> {
             if !is_hda {
                 continue;
             }
-            let cmd = pci_read(0, dev, func, 0x04);
-            pci_write(0, dev, func, 0x04, cmd | 0x6); // memory space + bus master
-            let bar0 = pci_read(0, dev, func, 0x10);
-            if bar0 & 1 != 0 {
-                kprintln!("[hda] pci 00:{:02x}.{} has an I/O BAR0, not supported", dev, func);
-                continue;
+            let vendor = id & 0xffff;
+            let score = match vendor {
+                0x8086 => 40u32,       // Intel PCH HDA
+                0x1022 => 35,          // AMD chipset HDA
+                0x1002 | 0x10de => 10, // GPU HDMI/DP audio
+                _ => 20,
+            };
+            let take = match best {
+                None => true,
+                Some((s, ..)) => score > s,
+            };
+            if take {
+                best = Some((score, dev, func, id, class));
             }
-            let is64 = (bar0 & 0x6) == 0x4;
-            let orig_hi = if is64 { pci_read(0, dev, func, 0x14) } else { 0 };
-            // Size the BAR.
-            pci_write(0, dev, func, 0x10, 0xFFFF_FFFF);
-            if is64 {
-                pci_write(0, dev, func, 0x14, 0xFFFF_FFFF);
-            }
-            let mask_lo = pci_read(0, dev, func, 0x10);
-            let mask_hi = if is64 { pci_read(0, dev, func, 0x14) } else { 0 };
-            pci_write(0, dev, func, 0x10, bar0);
-            if is64 {
-                pci_write(0, dev, func, 0x14, orig_hi);
-            }
-            let mask = ((mask_hi as u64) << 32) | ((mask_lo & !0xF) as u64);
-            let mut size = (!mask).wrapping_add(1);
-            if size == 0 || size > 0x1000_0000 {
-                size = 0x4000;
-            }
-            let size = size as usize;
-            let mut addr = ((orig_hi as u64) << 32) | (bar0 & !0xF) as u64;
-            let assigned = addr >= 0x1000
-                && addr + size as u64 <= 0x1_0000_0000
-                && (addr & (size as u64 - 1)) == 0;
-            if !assigned {
-                let align = size.max(0x4000);
-                addr = (0xFEBC_0000u64 + align as u64 - 1) & !(align as u64 - 1);
-                pci_write(0, dev, func, 0x10, addr as u32);
-                if is64 {
-                    pci_write(0, dev, func, 0x14, (addr >> 32) as u32);
-                }
-            }
-            kprintln!(
-                "[hda] pci 00:{:02x}.{} id {:08x} class {:06x}: BAR0 {:#x} size {:#x} {} {:#x}",
-                dev,
-                func,
-                id,
-                class >> 8,
-                bar0,
-                size,
-                if assigned { "using firmware BAR" } else { "assigned" },
-                addr
-            );
-            if addr >= 0x1_0000_0000 {
-                kprintln!("[hda] BAR above 4 GiB cannot be mapped by the identity map");
-                return None;
-            }
-            return Some((dev, func, addr as usize));
         }
     }
-    None
+    let (_, dev, func, id, class) = best?;
+    let cmd = pci_read(0, dev, func, 0x04);
+    pci_write(0, dev, func, 0x04, cmd | 0x6); // memory space + bus master
+    let bar0 = pci_read(0, dev, func, 0x10);
+    if bar0 & 1 != 0 {
+        kprintln!("[hda] pci 00:{:02x}.{} has an I/O BAR0, not supported", dev, func);
+        return None;
+    }
+    let is64 = (bar0 & 0x6) == 0x4;
+    let orig_hi = if is64 { pci_read(0, dev, func, 0x14) } else { 0 };
+    // Size the BAR.
+    pci_write(0, dev, func, 0x10, 0xFFFF_FFFF);
+    if is64 {
+        pci_write(0, dev, func, 0x14, 0xFFFF_FFFF);
+    }
+    let mask_lo = pci_read(0, dev, func, 0x10);
+    let mask_hi = if is64 { pci_read(0, dev, func, 0x14) } else { 0 };
+    pci_write(0, dev, func, 0x10, bar0);
+    if is64 {
+        pci_write(0, dev, func, 0x14, orig_hi);
+    }
+    let mask = ((mask_hi as u64) << 32) | ((mask_lo & !0xF) as u64);
+    let mut size = (!mask).wrapping_add(1);
+    if size == 0 || size > 0x1000_0000 {
+        size = 0x4000;
+    }
+    let size = size as usize;
+    let mut addr = ((orig_hi as u64) << 32) | (bar0 & !0xF) as u64;
+    let fw_ok = addr >= 0x1000 && (addr & (size as u64 - 1)) == 0;
+    let mut assigned = false;
+    if fw_ok && crate::map_mmio_2m(addr, size as u64) {
+        assigned = true;
+    }
+    if !assigned {
+        let align = size.max(0x4000);
+        addr = (0xFEBC_0000u64 + align as u64 - 1) & !(align as u64 - 1);
+        if addr + size as u64 > 0x1_0000_0000 {
+            kprintln!("[hda] cannot assign BAR0 below 4 GiB (size {:#x})", size);
+            return None;
+        }
+        pci_write(0, dev, func, 0x10, addr as u32);
+        if is64 {
+            pci_write(0, dev, func, 0x14, (addr >> 32) as u32);
+        }
+        if !crate::map_mmio_2m(addr, size as u64) {
+            kprintln!("[hda] cannot map assigned BAR0 {:#x}", addr);
+            return None;
+        }
+    }
+    kprintln!(
+        "[hda] pci 00:{:02x}.{} id {:08x} class {:06x}: BAR0 {:#x} size {:#x} {} {:#x}",
+        dev,
+        func,
+        id,
+        class >> 8,
+        bar0,
+        size,
+        if assigned { "using firmware BAR" } else { "assigned" },
+        addr
+    );
+    Some((dev, func, addr as usize))
 }
 
 struct Codec {
@@ -234,7 +261,7 @@ impl Codec {
 }
 
 fn build_tone(freq: u32) {
-    let buf = unsafe { &mut *(&raw mut SAMPLES) };
+    let buf = unsafe { &mut *(&raw mut SAMPLES.0) };
     let step = ((freq as u64) << 32) / RATE as u64;
     let mut phase = 0u64;
     let fade = (RATE / 100) as u64; // 10 ms
@@ -288,25 +315,33 @@ pub(crate) fn init_and_test() -> bool {
     w32(base, REG_GCTL, 1);
     delay(20_000);
     let statests = r16(base, REG_STATESTS);
-    let mut cad = 0u32;
+    let mut codec = Codec { base, cad: 0 };
+    let mut vendor = 0u32;
+    let mut best_codec_score = 0u32;
     for i in 0..15u32 {
-        if statests & (1 << i) != 0 {
-            cad = i;
-            break;
+        if statests != 0 && statests & (1 << i) == 0 {
+            continue;
+        }
+        let c = Codec { base, cad: i };
+        let v = c.cmd(0, VERB_PARAMETERS, 0x00);
+        if v == 0 {
+            continue;
+        }
+        let ven = v >> 16;
+        let score = match ven {
+            0x10ec => 3u32,                    // Realtek analog codecs (ALC8xx/ALC2xx)
+            0x14f1 | 0x11d4 | 0x8384 => 2,     // Conexant / ADI / SigmaTel
+            _ => 1,
+        };
+        if score > best_codec_score {
+            best_codec_score = score;
+            vendor = v;
+            codec = c;
         }
     }
-    let mut codec = Codec { base, cad };
-    let mut vendor = codec.cmd(0, VERB_PARAMETERS, 0x00);
     if vendor == 0 {
-        for i in 0..15u32 {
-            let c = Codec { base, cad: i };
-            let v = c.cmd(0, VERB_PARAMETERS, 0x00);
-            if v != 0 {
-                vendor = v;
-                codec = c;
-                break;
-            }
-        }
+        kprintln!("[hda] no responding codec (STATESTS {:#06x})", statests);
+        return false;
     }
     let cad = codec.cad;
     kprintln!(
@@ -350,6 +385,7 @@ pub(crate) fn init_and_test() -> bool {
     let mut dac = 0u32;
     let mut pin = 0u32;
     let mut pin_cap = 0u32;
+    let mut pin_device = 0u32;
     let mut pin_best = 0u32;
     for nid in w_start..w_start + w_count {
         let cap = codec.cmd(nid, VERB_PARAMETERS, PARAM_AUDIO_WIDGET_CAP);
@@ -364,10 +400,16 @@ pub(crate) fn init_and_test() -> bool {
             if pc & PIN_CAP_OUT != 0 {
                 let cfg = codec.cmd(nid, VERB_PARAMETERS, 0x1c);
                 let device = (cfg >> 20) & 0xf;
-                let score = if device <= 2 { 2 } else { 1 };
+                let score = match device {
+                    0 => 4u32, // line out: the rear analog jack on a desktop
+                    1 => 3,    // speaker
+                    2 => 2,    // headphone out
+                    _ => 1,    // SPDIF/HDMI/other digital
+                };
                 if pin == 0 || score > pin_best {
                     pin = nid;
                     pin_cap = pc;
+                    pin_device = device;
                     pin_best = score;
                 }
             }
@@ -412,7 +454,8 @@ pub(crate) fn init_and_test() -> bool {
         let payload = (1 << 15) | (1 << 13) | (1 << 12) | steps;
         codec.cmd(pin, VERB_SET_AMP_GAIN_MUTE, payload);
     }
-    codec.cmd(pin, VERB_SET_PIN_WIDGET_CONTROL, PIN_CTL_OUT_EN);
+    let pin_ctl = if pin_device == 2 { PIN_CTL_OUT_EN | PIN_CTL_HP_EN } else { PIN_CTL_OUT_EN };
+    codec.cmd(pin, VERB_SET_PIN_WIDGET_CONTROL, pin_ctl);
     if pin_cap & PIN_CAP_EAPD != 0 {
         codec.cmd(pin, VERB_SET_EAPD_BTLENABLE, 0x2);
     }
@@ -423,7 +466,7 @@ pub(crate) fn init_and_test() -> bool {
 
     build_tone(440);
     let bdl_addr = core::ptr::addr_of!(BDL) as u64;
-    let buf_addr = core::ptr::addr_of!(SAMPLES) as u64;
+    let buf_addr = unsafe { core::ptr::addr_of!(SAMPLES.0) as u64 };
     unsafe {
         BDL.0[0] = buf_addr as u32;
         BDL.0[1] = (buf_addr >> 32) as u32;

@@ -34,15 +34,20 @@ Status: on aarch64, audio (`virtio-snd` + WAV backend) and USB
 audio (440 Hz boot self-test), xHCI USB boot keyboard and three boot
 paths — own BIOS MBR + stage2 loader, GRUB BIOS ISO and GRUB/OVMF UEFI
 ISO (with a Bochs VBE fallback when firmware gives no GOP framebuffer) —
-are verified in QEMU. Physical hardware is still untested.
+are verified in QEMU. For physical PCs the drivers now prefer chipset HDA
+over GPU HDMI audio, select Realtek/line-out codecs, perform the xHCI
+BIOS handoff, scan all root ports for a HID keyboard, map 64-bit BARs
+above 4 GiB uncached, and `tools/write_usb.py` + `docs/HARDWARE.md` cover
+writing a bootable USB and the checklist for the inspected ASUS PRIME
+H610M-K D4 (i3-12100F, RX 580, ALC897, Intel xHCI 7ae0). Physical
+hardware is still untested.
 
 Next steps:
 
-- **x86_64 physical PCs**: test the BIOS disk image, BIOS ISO and UEFI
-  ISO on at least two real machines (Intel + AMD GPUs, legacy BIOS and
-  UEFI); collect the VBE/GOP mode list and serial/VGA evidence; add a USB
-  boot image writer script (`dd` instructions) and fallback to 1024x768
-  layouts if no 1280x720-or-larger 32bpp mode exists.
+- **x86_64 physical PCs**: boot the USB image on the ASUS PRIME H610M-K D4
+  and at least one other machine (Intel + AMD GPUs, legacy BIOS and
+  UEFI); record results in `docs/HARDWARE.md`; add a 1024x768 layout
+  fallback if firmware only offers 1024x768x32.
 - **aarch64 physical boards**: add UEFI/ACPI discovery (read MCFG/ECAM and
   device paths instead of the hard-coded QEMU virt ECAM window), test on a
   Raspberry Pi 4 or an ARM server with EDK2 UEFI, add an Intel HDA driver
@@ -61,9 +66,12 @@ physical machines, with logs/photos linked from the issue.
 Status: Linux profile runs one static/dynamic ELF process at a time with
 a writable ramfs, explicit directories, pipes, dup/fcntl, ftruncate,
 getdents64, rename/unlink/mkdir/stat/access and nanosleep (fixture
-`/fs.elf`); Windows profile loads PE32+ EXEs/DLLs with ordinal imports,
-forwarded exports, real `WndProc` dispatch and heap/file/command-line
-Win32 APIs (`winapp.exe` + `winlib.dll` fixtures).
+`/fs.elf`), and runs a real musl libc static-PIE binary (`/musl.elf`:
+stdio, malloc, file I/O, unlink); Windows profile loads PE32+ EXEs/DLLs
+with ordinal imports, forwarded exports, real `WndProc` dispatch, ANSI/GDI
+window calls and heap/file/command-line APIs, and runs a real compiled
+Win32 PE (`realwin.exe`, zig cc/mingw-w64, 22 imports, message loop,
+WndProc, TextOutA, exits 7) with SSE/SSE2 enabled for ring-3 code.
 
 Next steps:
 

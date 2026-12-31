@@ -154,6 +154,10 @@ def main():
         time.sleep(0.3)
         for k in ("h", "i", "ret"):
             q.sendkey(k)
+        wait_log('CreateWindowExA "RealWin Demo"')
+        time.sleep(0.3)
+        for k in ("h", "i", "ret"):
+            q.sendkey(k)
         wait_log('CreateWindowExW "ParsaOS Win32 Demo"')
         time.sleep(0.3)
         for k in ("h", "i"):
@@ -191,6 +195,11 @@ def main():
         "[win32] winapp: WndProc got WM_CHAR",
         "[win32] WndProc returned 119",
         "[pe] winapp.exe exited with code 0",
+        "[win32] CreateWindowExA \"RealWin Demo\"",
+        "[win32] [realwin] Hello from a real compiled Win32 PE!",
+        "[win32] [realwin] file write ok",
+        "[win32] [realwin] WndProc WM_CHAR",
+        "[pe] realwin.exe exited with code 7",
         "[pe] wingui.exe loaded at 0x140000000 for ring 3",
         "[win32] CreateWindowExW \"ParsaOS Win32 Demo\" at 340,120 560x320 -> hwnd 1",
         "[win32] TextOutW hdc=1 x=0 y=24 \"hi\"",

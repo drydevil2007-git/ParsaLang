@@ -213,6 +213,13 @@ impl Ramfs {
             "/fs.elf",
             include_bytes!("../../../../apps/hello-linux/fs.elf"),
         );
+        // Real musl libc static-PIE fixture (apps/hello-linux/musl.c,
+        // built by tools/build_musl_elf.sh with zig): /musl.elf runs
+        // real stdio/malloc/file-I/O code through musl's startup.
+        self.put(
+            "/musl.elf",
+            include_bytes!("../../../../apps/hello-linux/musl.elf"),
+        );
         // Milestone 25: dynamically linked fixture chain
         // (tools/build_hello_dyn.sh): /hello-dyn.elf needs
         // libparsa.so (found in /lib), which needs
@@ -421,7 +428,7 @@ pub(crate) fn ramfs_init(uart: &mut Uart) {
     fs.seed();
     let _ = writeln!(
         uart,
-        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /fs.elf /samples/*)",
+        "  ramfs: {} files seeded (/welcome.txt /readme /notes/* /hello.parsa /hello.pbc /hello.elf /fs.elf /musl.elf /samples/*)",
         fs.len()
     );
     if crate::blk::ready() {

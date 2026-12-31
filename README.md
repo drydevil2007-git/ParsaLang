@@ -1,23 +1,207 @@
 # ParsaLang
 
-ParsaLang is the public home of the **ParsaOS** desktop operating system
-and its **ParsaLang** application language: a desktop OS built from
-scratch in Rust, multi-architecture from day one, with its own
-programming language for applications.
+[![ParsaLang CI](https://github.com/drydevil2007-git/ParsaLang/actions/workflows/m24-package.yml/badge.svg?branch=main)](https://github.com/drydevil2007-git/ParsaLang/actions/workflows/m24-package.yml)
+[![Latest release](https://img.shields.io/github/v/release/drydevil2007-git/ParsaLang?label=release)](https://github.com/drydevil2007-git/ParsaLang/releases/latest)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+![Architectures: aarch64 | x86_64](https://img.shields.io/badge/arch-aarch64%20%7C%20x86__64-blueviolet)
 
-Inspired by justOS (which proved a small team + AI can build a real OS),
-but an independent design: our kernel, our language, our rules. Some
-OS parts (RTL text shaping, Persian keymap data, desktop design tokens)
-are derived from justOS code; see `NOTICE.md` for attribution. The
-**ParsaLang** language (`lang/`) is entirely original and independent:
-no justOS-derived code and no third-party dependencies.
+**ParsaOS** is a desktop operating system written from scratch in Rust for
+**aarch64** and **x86_64** — with its own GUI, shell, package manager,
+network stack and native browser, plus ring-3 Linux ELF and Windows PE
+compatibility. **ParsaLang** is its independent, zero-dependency
+application language (`.parsa` sources, `PBC1` bytecode).
 
-## License
+Inspired by [justOS](https://github.com/justapps-it/justOS) (which proved a
+small team + AI can build a real OS), but an independent design: our
+kernel, our language, our rules. Some OS parts (RTL text shaping, Persian
+keymap data, desktop design tokens) are derived from justOS and credited
+in [`NOTICE.md`](NOTICE.md); the **ParsaLang** language (`lang/`) is
+entirely original — no justOS-derived code and no third-party dependencies.
 
-GPL-3.0-or-later. ParsaOS is free software: you may use, study, share
-and improve it under the terms in `LICENSE`. Derived parts from
-[justOS](https://github.com/justapps-it/justOS) are credited in
-`NOTICE.md`.
+## Screenshots
+
+All captures below are real 1280×720 screenshots from the QEMU test drivers
+in the [`v0.25.0` release](https://github.com/drydevil2007-git/ParsaLang/releases/tag/v0.25.0)
+(click to open the full-size image).
+
+| ParsaOS desktop (`aarch64`) | Native browser with Persian RTL layout (`aarch64`) |
+| :---: | :---: |
+| [![aarch64 desktop with the shell running a SQL query with Persian rows, PDF export, and the RTL Persian file viewer](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m27.png)](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m27.png) | [![Browser window rendering a fetched HTML page with Persian RTL heading and English body text](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m28.png)](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m28.png) |
+| **Shell + SQL + PDF + viewer**: `db select name, city from customers order by id` returns Persian rows, `print /notes/fa.txt /out.pdf` exports a PDF 1.4 page, `file /out.pdf` detects it, and the viewer renders shaped RTL Persian text. | **Native browser**: an HTML page fetched over the virtio-net IPv4/HTTP stack, parsed and laid out with shaped Persian glyph metrics, with mouse-wheel scrolling. |
+
+| App Store and signed system updates (`aarch64`) | x86_64 desktop running a ring-3 Win32 PE app |
+| :---: | :---: |
+| [![App Store window listing apps with Install and Remove buttons over the shell showing signed update status](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m30.png)](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m30.png) | [![x86_64 glass desktop with the ParsaOS Win32 Demo window showing text typed into it and a terminal behind](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m26.png)](https://github.com/drydevil2007-git/ParsaLang/releases/download/v0.25.0/parsalang-v0.25.0-screenshot-m26.png) |
+| **App Store**: the catalog-backed store window installs/removes apps with clickable buttons, on top of signed `PARSAUPDATE1` system updates in the shell. | **x86_64 Win32 profile**: the ring-3 PE app `wingui.exe` ("ParsaOS Win32 Demo") receives typed `hi` via `WM_CHAR`/`TextOutW`. The same frame is captured by the BIOS/ISO/UEFI boot tests (`m29-bios`/`m29-iso`/`m29-uefi`). |
+
+More CI screenshots (audio/USB `m29`) are attached to the
+[`v0.25.0` release](https://github.com/drydevil2007-git/ParsaLang/releases/tag/v0.25.0);
+screenshots are generated by the test drivers and are not committed to the
+repository.
+
+## Highlights — `v0.25.0`
+
+- **Real compiled Windows PE** — [`apps/hello-windows/realwin.c`](apps/hello-windows/realwin.c)
+  is built by zig cc (x86_64-windows-gnu, mingw-w64 headers, no CRT) into the
+  checked-in 7.7 KB [`realwin.exe`](apps/hello-windows/realwin.exe): 4 sections,
+  22 imports from `KERNEL32`/`USER32`/`GDI32`. ParsaOS runs its real Win32
+  message loop — `RegisterClassExA`, `CreateWindowExA`, `GetMessageA`,
+  `TranslateMessage`, `DispatchMessageA` with a `WndProc` callback, `TextOutA`
+  (ANSI GDI path), `GetDC`/`ReleaseDC`, `VirtualAlloc`, `HeapAlloc`,
+  `CreateFileA`/`WriteFile`, `GetModuleHandleA` and `ExitProcess(7)` — in a
+  ring-3 process. The kernel enables SSE/SSE2 (CR0/CR4) so compiled ring-3
+  code works. Exercised by `test-desktop`, `test-usb`, `test-bios`,
+  `test-iso` and `test-iso-uefi`.
+- **Real musl libc Linux binary** — [`apps/hello-linux/musl.elf`](apps/hello-linux/musl.elf)
+  is a 38 KB real musl static-PIE aarch64 binary (`apps/hello-linux/musl.c`,
+  built by [`tools/build_musl_elf.sh`](tools/build_musl_elf.sh) with zig):
+  musl startup, `printf`/`snprintf`, `malloc`, `fopen`/`fprintf`/`fgets`/`fclose`,
+  `unlink` and `getpid` run on ParsaOS and exit 11 in `make test-elf`.
+- **Physical-PC readiness (x86_64)** — Intel HDA ranks Intel/AMD chipset
+  controllers above GPU HDMI/DP audio functions, prefers Realtek codecs and
+  line-out pins, enables HP-out drive and aligns the sample buffer to 128
+  bytes; xHCI performs the `USBLEGSUP` BIOS handoff, scans every root port
+  and skips non-keyboard devices until a HID boot keyboard is found; both
+  drivers map firmware 64-bit BARs above 4 GiB with uncached 2 MiB identity
+  pages; GRUB also requests 1920×1080/1600×900/1366×768 modes.
+  [`tools/write_usb.py`](tools/write_usb.py) lists removable USB disks and
+  writes the isohybrid ISO or BIOS image with confirmation and read-back
+  verification, [`tools/hw_report.ps1`](tools/hw_report.ps1) collects PC
+  hardware facts, and [`docs/HARDWARE.md`](docs/HARDWARE.md) records the test
+  matrix, the inspected ASUS PRIME H610M-K D4 / i3-12100F / RX 580 /
+  Realtek ALC897 / Intel xHCI 7ae0 machine and the physical boot checklist.
+  **Next milestone: the first boot of a physical PC** — see
+  [`docs/HARDWARE.md`](docs/HARDWARE.md).
+- **ParsaLang reference** — complete syntax and semantics in English
+  ([`lang/SYNTAX.md`](lang/SYNTAX.md)) and Persian
+  ([`lang/SYNTAX.fa.md`](lang/SYNTAX.fa.md)).
+
+
+## Highlights — `v0.26.0`
+
+- **Windows profile follow-up** — PE DLL entry points run with
+  `DLL_PROCESS_ATTACH`; `LoadLibraryA` loads the real compiled
+  `realwin_dll.dll` (`apps/hello-windows/realwin_dll.c`, real `DllMain` +
+  exports) and calls its `DllMain` before returning; `realwin.exe` calls its
+  exports via `GetProcAddress`. `RegCreateKeyExA`/`RegOpenKeyExA`/
+  `RegSetValueExA`/`RegQueryValueExA`/`RegCloseKey` (ADVAPI32) are backed by
+  an in-memory store, and 32-bit Win32 stack arguments are masked correctly
+  for compiled apps.
+- **Printing and USB dongle** — PDF pages carry an invisible selectable
+  Latin text layer (Helvetica, `3 Tr`) alongside the 612×792 page image. On
+  aarch64, the xHCI driver reads a signed `PARSADONGLE1` token from LBA 0 of
+  a USB mass-storage device (bulk endpoints, BOT CBW, SCSI `READ(10)`, CSW)
+  and the shell verifies it with `dongle usb` (`test-m27` boots with
+  `qemu-xhci` + `usb-storage`).
+- **Network** — DHCPv4 DORA client (`dhcp` command) configures
+  IP/prefix/gateway/DNS/lease dynamically; TCP connections live in a table
+  (`netstat`).
+- **Hardware follow-up** — the x86_64 desktop logical size adapts with a
+  1024×768 fallback (GRUB/BIOS stage2 pick ≥1024 wide/≥720 tall, 1280×720
+  preferred); xHCI polls root ports for hotplug keyboards (`test-usb`
+  hot-attaches `usb-kbd` after boot).
+- **App Store and updates** — `store sync <http://catalog-url>` fetches a
+  remote catalog and `store install` downloads `http://` packages before
+  installing (`hello-remote.deb` fixture); signed updates stack up to 16
+  steps with per-step backups and `update rollback` pops one step at a time
+  (`parsaos-0.24.pupd`, tested 0.24 → 0.23 → 0.22).
+
+Full release notes live in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md).
+
+## What is in ParsaOS
+
+### aarch64 — the full desktop
+
+- **GUI and shell** — glass window manager (drag, focus, close, minimize,
+  dock, Settings), framebuffer terminal shell, ramfs with ParsaFS persistence
+  on virtio-blk (`sync`).
+- **Persian-first** — shaped RTL text, a generated Noto/Liberation glyph
+  atlas, ISIRI 9147 keymap and Alt+Shift EN/FA toggle.
+- **Apps** — native SQL database (`db`: CRUD, `WHERE`, `ORDER BY`, `LIMIT`,
+  Persian identifiers, TSV persistence), PDF 1.4 printing with shaped Persian
+  text (`print`), RSA-1024/SHA-256 signed license dongle, App Store window
+  (`store`) and signed `PARSAUPDATE1` system updates with rollback (`update`).
+- **Packages** — `.deb` (gzip/xz/zstd), `.tar.gz`, `.tar.xz`, `.tar.zst` with
+  dependency resolution from local staged packages.
+- **Network and browser** — virtio-net + IPv4 stack (ARP, ICMP, UDP, DNS,
+  TCP, HTTP/1.0), `ping`/`wget`/`browse`, and a native HTML-subset browser
+  window with Persian RTL layout and mouse-wheel scrolling.
+- **Audio and USB** — virtio-snd tone synthesizer (`sound`, `beep`) and a
+  PCIe xHCI USB HID boot-keyboard driver.
+- **Linux ELF profile** — static and dynamic ELF64 binaries (the kernel acts
+  as `ld.so`), writable ramfs, pipes, fd layer and `nanosleep`; runs the
+  freestanding `hello.elf`/`fs.elf`/`hello-dyn.elf` fixtures and the real
+  musl binary `musl.elf`.
+- **ParsaLang** — interpreter, `parsac` PBC1 compiler and an in-kernel
+  no_std bytecode VM (`parsa`).
+
+### x86_64 — desktop, Windows profile, real-hardware path
+
+- **Desktop** — glass desktop and window manager on a 1280×720×32 framebuffer
+  (Bochs VBE, or the multiboot framebuffer handed over by the BIOS/GRUB boot
+  paths).
+- **Ring-3 user isolation** — per-process page tables, GDT/TSS, `syscall`
+  trampoline and kernel-stack dispatch; ring-3 faults kill only the process.
+- **Windows PE profile** — PE32+ EXE/DLL loader with base relocations,
+  exports, ordinal and forwarded imports, real `WndProc` callbacks,
+  heap/`VirtualAlloc`, in-memory file I/O, a Win32 window manager on the
+  desktop, and the real compiled `realwin.exe` with SSE/SSE2 enabled.
+- **Real-hardware drivers** — Intel HDA audio (440 Hz boot self-test), xHCI
+  USB boot keyboard (`USBLEGSUP` handoff, all root ports, non-keyboard
+  devices skipped), uncached identity mapping for 64-bit BARs above 4 GiB.
+- **Boot paths** — own BIOS MBR + stage2 disk image (`parsaos-boot.img`) and
+  a GRUB multiboot ISO that boots under BIOS and UEFI/OVMF.
+- **Honest limit** — x86_64 GUI text is Latin-only; Persian shaping is on
+  aarch64.
+
+### ParsaLang
+
+One frontend (lexer/parser/AST), two engines: a tree-walking interpreter
+and the `parsac` PBC1 bytecode compiler with host VM and in-kernel VM.
+Variables, control flow, functions/closures, arrays, optional type
+annotations, Persian identifiers/digits/strings and `{expr}` interpolation,
+line-numbered errors and a REPL. Zero dependencies.
+
+Read [`lang/README.md`](lang/README.md) for usage, [`lang/SYNTAX.md`](lang/SYNTAX.md)
+for the complete syntax and semantics reference (English),
+[`lang/SYNTAX.fa.md`](lang/SYNTAX.fa.md) for the Persian version and
+[`lang/DESIGN.md`](lang/DESIGN.md) for the design notes.
+
+## Milestones
+
+Milestones M1–M30 are complete and verified in CI.
+
+| Area | Milestones | Shipped |
+| --- | --- | --- |
+| Kernel core | M1–M11 | ARM64 boot stub, exception vectors/GIC/timer, MMU/paging/heap, framebuffer + Persian RTL shaping and glyph atlas, keyboard (ISIRI 9147), mouse, preemptive scheduler, EL0 userspace, ramfs + shell |
+| Language and GUI | M12–M17 | ParsaLang interpreter, `parsac` compiler + PBC1 VM, unified frontend, GUI window manager, virtio-blk + ParsaFS, justOS-style desktop redesign |
+| Compatibility and apps | M18–M30 | Linux ELF + dynamic linking, packages (`.deb`/xz/zstd), SQL database, PDF print, license dongle, network + browser, audio, USB keyboard, bare-metal x86_64 boot, App Store, signed updates, x86_64 desktop + Win32 PE/DLL profile + real compiled PE, HDA/xHCI and physical-PC prep |
+
+What remains is tracked in [`ROADMAP.md`](ROADMAP.md) and in issues with the
+`roadmap` label.
+
+## Verification
+
+[`ParsaLang CI`](https://github.com/drydevil2007-git/ParsaLang/actions/workflows/m24-package.yml)
+(`.github/workflows/m24-package.yml`) runs on every push to `main` and on
+every pull request, and runs the same suite as
+[`ParsaLang Release`](https://github.com/drydevil2007-git/ParsaLang/actions/workflows/release.yml)
+(`.github/workflows/release.yml`) on tagged `v*` releases:
+
+- ParsaLang tests: `cargo test --manifest-path lang/Cargo.toml`
+- Host tests: `test-pkg-host`, `test-m27-host`, `test-m28-host`,
+  `test-m29-host`, `test-m30-host`
+- aarch64 QEMU: `test`, `test-shell`, `test-gui`, `test-file`, `test-elf`,
+  `test-dyn`, `test-pkg`, `test-m27`, `test-m28`, `test-m29`, `test-m30`
+- x86_64 QEMU: `test`, `test-desktop`, `test-hda`, `test-usb`, `test-bios`,
+  `test-iso`, `test-iso-uefi`
+
+Each QEMU driver boots the kernel, drives the system, and fails loudly if its
+serial evidence is missing. Additional local targets exist: `test-keyboard`,
+`test-mouse`, `test-blk`, `test-parsa`, `test-settings`, `test-sync`,
+`test-lang`, `screenshot` (aarch64). Screenshots land in
+`docs/screenshot-*.png` and serial logs in `qemu*.log`; both are generated,
+not committed.
 
 ## Building and running
 
@@ -25,16 +209,44 @@ You need, on a Linux host:
 
 - Rust via [rustup](https://rustup.rs), with the two bare-metal targets:
   `rustup target add aarch64-unknown-none x86_64-unknown-none`
-  (the Makefiles add `~/.cargo/bin` to `PATH` themselves, so `cargo`
-  does not need to be on your `PATH` first)
+  (the Makefiles add `~/.cargo/bin` to `PATH` themselves, so `cargo` does
+  not need to be on your `PATH` first)
 - QEMU: `qemu-system-aarch64` and `qemu-system-x86_64`
   (Debian/Ubuntu: `sudo apt install qemu-system-arm qemu-system-x86`)
 - `make` and `python3` (the QEMU test drivers are Python scripts)
-- for the x86_64 bare-metal ISO target only: `grub-pc-bin`, `grub-common`,
-  `xorriso` and `mtools` (Debian/Ubuntu: `sudo apt install grub-pc-bin
-  grub-common xorriso mtools`)
+- for generating the ELF fixtures: `clang` and `lld`
+  (Debian/Ubuntu: `sudo apt install clang lld`)
+- for the x86_64 ISO/UEFI targets: `grub-pc-bin`, `grub-common`, `xorriso`,
+  `mtools`, and for `test-iso-uefi` also `grub-efi-amd64-bin` and `ovmf`
+  (Debian/Ubuntu: `sudo apt install grub-pc-bin grub-efi-amd64-bin
+  grub-common xorriso mtools ovmf`)
 
-ARM64 (the full desktop: shell, GUI, packages, Linux ELF profile):
+### First-time fixture generation
+
+The kernel embeds several generated fixtures with `include_bytes!`. A few of
+them are checked in (`apps/hello-linux/musl.elf`,
+`apps/hello-windows/realwin.exe`, the sample packages in `apps/packages/` and
+the App Store catalog `apps/store/catalog.tsv`); the rest are generated by
+scripts in `tools/` and are **not** committed. The Makefiles auto-build
+`hello.elf`/`fs.elf`/`hello-dyn*`/the dongle licenses (aarch64) and
+`hello.exe`/`wingui.exe` (x86_64) when missing, but not `hello.pbc` or the
+update bundles — so from a fresh clone run the same fixture block CI runs
+once:
+
+```sh
+sh tools/build_hello_elf.sh
+sh tools/build_hello_dyn.sh
+cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa
+python3 tools/build_sample_packages.py
+python3 tools/build_hello_exe.py
+python3 tools/build_win_fixtures.py
+python3 tools/build_licenses.py
+python3 tools/build_updates.py
+```
+
+See the table below for what each script produces.
+
+### ARM64 (the full desktop: shell, GUI, packages, network/browser, audio, USB, Linux ELF profile)
 
 ```sh
 make -C kernel/arch/aarch64 build      # cargo build --release
@@ -44,129 +256,125 @@ make -C kernel/arch/aarch64 run        # interactive boot, serial on stdio
 make -C kernel/arch/aarch64 run-blk    # same, with a persistent 16 MiB parsaos.img disk
 ```
 
-x86_64 (desktop + PE loader stub):
+### x86_64 (desktop, Win32 PE profile, HDA audio, xHCI USB, BIOS/GRUB/UEFI boot)
 
 ```sh
 make -C kernel/arch/x86_64 build
-make -C kernel/arch/x86_64 test          # boot in QEMU, checks serial hello + timer ticks
-make -C kernel/arch/x86_64 test-desktop  # drive the desktop, asserts + screenshot
-make -C kernel/arch/x86_64 test-bios     # bare-metal MBR/stage2 disk image boot (multiboot framebuffer)
-make -C kernel/arch/x86_64 test-iso      # GRUB multiboot ISO boot (needs grub-mkrescue/xorriso)
-make -C kernel/arch/x86_64 run           # interactive boot, serial on stdio
+make -C kernel/arch/x86_64 test            # boot in QEMU, checks serial hello + timer ticks
+make -C kernel/arch/x86_64 test-desktop    # desktop + PE/DLL ring-3 + Win32 window, asserts + screenshot
+make -C kernel/arch/x86_64 test-hda        # Intel HDA audio: 440 Hz self-test (WAV checks)
+make -C kernel/arch/x86_64 test-usb        # xHCI USB keyboard typing into the Win32 window
+make -C kernel/arch/x86_64 test-bios       # bare-metal MBR/stage2 disk image boot (multiboot framebuffer)
+make -C kernel/arch/x86_64 test-iso        # GRUB multiboot ISO boot (needs grub-mkrescue/xorriso)
+make -C kernel/arch/x86_64 test-iso-uefi   # GRUB multiboot ISO under OVMF/UEFI
+make -C kernel/arch/x86_64 run             # interactive boot, serial on stdio
 ```
 
 Note: `make run` uses QEMU's `-nographic` mode, so you get the serial
-console, not a desktop window. The desktops are exercised headlessly
-by the `test-gui` / `test-desktop` drivers, which inject keyboard and
-pointer events and save screenshots (see below).
+console, not a desktop window. The desktops are exercised headlessly by the
+`test-gui` / `test-desktop` drivers, which inject keyboard and pointer events
+and save screenshots.
 
-ParsaLang (the app language, host-side):
+### ParsaLang (the app language, host-side)
 
 ```sh
 cargo test --manifest-path lang/Cargo.toml
 make -C kernel/arch/aarch64 test-lang   # same tests + compile-and-run the sample app
 ```
 
-Language documentation: [`lang/SYNTAX.md`](lang/SYNTAX.md) (complete
-syntax and semantics reference, English),
-[`lang/SYNTAX.fa.md`](lang/SYNTAX.fa.md) (همان مرجع به فارسی),
-[`lang/README.md`](lang/README.md) and [`lang/DESIGN.md`](lang/DESIGN.md).
+## Generated fixtures and checked-in binaries
 
-More aarch64 test targets exist (`test-keyboard`, `test-mouse`,
-`test-shell`, `test-blk`, `test-parsa`, `test-file`, `test-elf`,
-`test-pkg`, `test-settings`, `test-dyn`, `test-m27`, `test-m28`,
-`test-m29`, `test-m30`, plus host-side `test-pkg-host`, `test-m27-host`,
-`test-m28-host`, `test-m29-host`, `test-m30-host`); each QEMU
-target boots the kernel, drives the system, and fails loudly if its
-serial evidence is missing.
+Generated binaries are embedded at build time; you only need to regenerate
+them if you change their inputs. `tools/build_musl_elf.sh` and
+`tools/build_real_win.sh` need [zig](https://ziglang.org), so their outputs
+are checked in.
 
-## Checked-in binaries and screenshots
+| File | Committed? | Generated by | Needs |
+| --- | --- | --- | --- |
+| `apps/hello-linux/musl.elf` | yes | `tools/build_musl_elf.sh` | zig |
+| `apps/hello-windows/realwin.exe` | yes | `tools/build_real_win.sh` | zig |
+| `apps/packages/hello-parsa.deb`, `hello-parsa-xz.deb`, `hello-parsa-zst.deb`, `hello-tar.tar.gz`, `hello-tar.tar.xz`, `hello-tar.tar.zst`, `parsa-runtime_1.0_all.deb` | yes | `tools/build_sample_packages.py` | python3 |
+| `apps/store/catalog.tsv` | yes | hand-written | — |
+| `apps/hello-linux/hello.elf`, `apps/hello-linux/fs.elf` | no | `tools/build_hello_elf.sh` | clang + ld.lld |
+| `apps/hello-dyn/hello-dyn.elf`, `libparsa.so`, `libparsa-base.so` | no | `tools/build_hello_dyn.sh` | clang + ld.lld |
+| `apps/hello-windows/hello.exe` | no | `tools/build_hello_exe.py` | python3 |
+| `apps/hello-windows/parsa_ui.dll`, `wingui.exe`, `isolation.exe`, `winlib.dll`, `winapp.exe` | no | `tools/build_win_fixtures.py` | python3 |
+| `apps/licenses/parsa-dongle.lic`, `parsa-dongle-bad.lic` | no | `tools/build_licenses.py` | python3 |
+| `apps/updates/parsaos-0.23.pupd`, `parsaos-0.24-tampered.pupd`, `parsaos-0.24-badsig.pupd` | no | `tools/build_updates.py` | python3 |
+| `lang/examples/hello.pbc` | no | `cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa` | Rust |
+| `kernel/arch/aarch64/src/font_fa.rs` + `src/font_fa/*.rs` (glyph atlas, committed as Rust source) | yes | `tools/gen_font.py` | python3 + Noto Sans Arabic / Liberation Sans fonts |
 
-A few small binaries are committed to the repo because the kernels
-embed them at build time (`include_bytes!`). Each one is generated by
-a script in `tools/` (or by `parsac`); you only need to regenerate
-them if you change their inputs:
+The demo keys in `tools/build_licenses.py` and `tools/build_updates.py` are
+public test material, not production keys.
 
-| File | Generated by | Needs |
-| --- | --- | --- |
-| `apps/hello-linux/hello.elf` | `tools/build_hello_elf.sh` | clang + ld.lld |
-| `apps/hello-dyn/hello-dyn.elf`, `apps/hello-dyn/libparsa.so`, `apps/hello-dyn/libparsa-base.so` | `tools/build_hello_dyn.sh` | clang + ld.lld |
-| `apps/packages/hello-parsa.deb`, `apps/packages/hello-tar.tar.gz`, `apps/packages/hello-parsa-xz.deb`, `apps/packages/hello-parsa-zst.deb`, `apps/packages/parsa-runtime_1.0_all.deb`, `apps/packages/hello-tar.tar.xz`, `apps/packages/hello-tar.tar.zst` | `tools/build_sample_packages.py` | python3 |
-| `apps/hello-windows/hello.exe` | `tools/build_hello_exe.py` | python3 |
-| `apps/hello-windows/parsa_ui.dll`, `wingui.exe`, `isolation.exe` | `tools/build_win_fixtures.py` | python3 |
-| `apps/licenses/parsa-dongle.lic`, `parsa-dongle-bad.lic` | `tools/build_licenses.py` | python3 |
-| `apps/updates/parsaos-0.23.pupd`, `parsaos-0.24-tampered.pupd`, `parsaos-0.24-badsig.pupd` (generated, not committed; rebuilt in CI) | `tools/build_updates.py` | python3 |
-| `lang/examples/hello.pbc` | `cargo run --manifest-path lang/Cargo.toml --bin parsac -- lang/examples/hello.parsa` | Rust |
-| `kernel/arch/aarch64/src/font_fa.rs` + `src/font_fa/*.rs` (glyph atlas, committed as Rust source) | `tools/gen_font.py` | python3 + Noto Sans Arabic / Liberation Sans fonts |
+## Running the release artifacts
 
-Screenshots committed in `docs/` are `screenshot-m4.png`, `-m7`,
-`-m8`, `-m11`, `-m13`, `-m14`, `-m15`, `-m17`, `-m18`, `-m19`, `-m20`
-`-m21`, `-m25`, `-m29`, `-m29-bios` and `-m30`. Not every milestone has one (there is no committed
-screenshot for e.g. milestones 9, 10, 12, 16 or 22). Some test drivers
-refresh the committed file in `docs/` when they run (`test-gui`,
-`test-blk`, `test-parsa`, `test-elf`, `test-pkg`, `test-settings`, `test-dyn`,
-`screenshot`); others (`test-keyboard`, `test-mouse`, `test-shell`,
-`test-file`, x86_64 `test-desktop`) write their fresh screenshot
-outside the repo by default (`~/workspace/your_files/parsaos-m*.png`)
-and keep the historical `docs/` copy untouched — pass an output path
-as the script's first argument to write it somewhere else.
+Every `v*` tag is built, tested and published by the `ParsaLang Release`
+workflow: aarch64 and x86_64 kernels, the x86_64 BIOS disk image
+(`parsalang-v0.25.0-x86_64-bios.img`), the GRUB multiboot ISO
+(`parsalang-v0.25.0-x86_64.iso`), serial logs, test screenshots and
+`SHA256SUMS`.
 
-## Status
+ARM64 (full desktop):
 
-- [x] ARM64 boot stub: boots on QEMU virt, PL011 UART output
-- [x] Exception vectors + GIC + generic timer (1s ticks, verified in QEMU)
-- [x] MMU / paging / page allocator (identity map + high-VA page, frame allocator self-test, QEMU-verified)
-- [x] Framebuffer (ramfb via fw_cfg, 1280x720, bitmap font, Latin + Persian «پارسا» joined forms, tick counter in status bar; screenshot in `docs/screenshot-m4.png`)
-- [x] Persian/Arabic RTL shaping + bidi ordering vendored from justOS (`kernel/text/rtl.rs`, host tests pass; wired into the framebuffer renderer in milestone 7)
-- [x] Persian ISIRI 9147 keymap data vendored from justOS (`kernel/input/keymap_fa.rs`; waiting for input drivers)
-- [x] Kernel heap: 4 MiB free-list global allocator over frame-allocator memory (`alloc`: Box/Vec/String/BTreeMap self-test PASS in QEMU; vendored RTL shaping now runs in-kernel)
-- [x] Keyboard input: virtio-mmio keyboard (legacy + modern transports), evdev decoding, Latin + Persian ISIRI 9147 layouts, Alt+Shift toggle, UART + framebuffer echo (QEMU sendkey-verified: `hi` + Alt+Shift + سلام; `make test-keyboard` in `kernel/arch/aarch64/`)
-- [x] Persian font rendering: presentation-form glyph atlas generated from Noto Sans Arabic + Liberation Sans (OFL, `tools/gen_font.py` -> `kernel/arch/aarch64/src/font_fa.rs` + chunk modules in `src/font_fa/`, 354 glyphs incl. lam-alef, Persian digits, vowel marks); typed Persian renders shaped + joined on the framebuffer, mixed EN/FA on one baseline (QEMU sendkey-verified: `hi سلام دنیا ۱۲۳ می‌خواهم`; screenshot in `docs/screenshot-m7.png`)
-- [x] Mouse + cursor: second virtio-input device (tablet absolute coordinates preferred, relative mouse also works), told apart from the keyboard by config-space EV_BITS; arrow cursor with save/restore background, hover/pressed button with click counter, coordinates in the status bar (QMP input-send-event-verified: outside click ignored, 3 inside clicks counted; `make test-mouse` in `kernel/arch/aarch64/`; screenshot in `docs/screenshot-m8.png`)
-- [x] Scheduler: timer-driven preemptive round-robin kernel tasks (100 Hz timer, 100 ms quantum, 1 s tick derived; idle = boot context + tasks A/B/C on their own 64 KiB stacks with guard-frame canaries, full exception-frame context switch incl. FP/SIMD, cooperative yield via SGI; interleaved `[task A/B/C] counter=…` serial output with monotonic per-task counters, task counters + switch count in the status bar; keyboard/mouse tests still pass under preemption)
-- [x] Userspace: EL0 processes as scheduler tasks (pid 1 + pid 2), each with private page tables — kernel identity blocks copied in as EL1-only (AP=00), user region at 0x8000_0000 in 4K L2/L3 pages (code RO+EL0-exec, data/stack RW+NX, guard hole; W^X for EL0), SP_EL0/TTBR0 swapped per switch; embedded hand-written EL0 program, svc syscall ABI (x8: 0=write with user-pointer validation, 1=exit, 2=getpid, 3=yield); QEMU-verified: both pids print hello + pid, kernel-pointer write rejected with -EFAULT, pid 1 exits 42, pid 2 stores to a kernel address -> EL0 data abort (FAR=0x40000000) and is killed while ticks/tasks/input continue (`make test` in `kernel/arch/aarch64/`)
-- [x] Ramfs + shell: heap-backed in-memory filesystem (`BTreeMap` path -> contents, implicit one-level directories, seeded `/welcome.txt` Persian+English, `/readme`, `/notes/fa.txt`, `/notes/todo.txt`; create/read/list API) and a framebuffer terminal shell running as its own kernel task — keyboard IRQ decoder pushes decoded keys into a 256-entry ring, shell consumes them (prompt, backspace line editing, scrolling 10-row terminal replacing the old one-line input panel; header shrunk, m8 button moved into it), commands `help/echo/ls/cat/write/touch/uname/uptime/clear`, shaped Persian output (pure-Persian lines right-aligned), every line mirrored to serial as `[shell] ...` (QEMU sendkey-verified incl. `echo سلام`, write+cat round-trip, backspace fix, clear; `make test-shell` in `kernel/arch/aarch64/`; screenshot in `docs/screenshot-m11.png`). Files persist via the milestone-14 ParsaFS snapshot (`sync`)
-- [x] GUI / window manager (Milestone 13): backbuffered 1280x720 desktop compositor (`kernel/arch/aarch64/src/gui.rs`) with draggable titlebar windows, click-to-focus / raise z-order, close boxes, topbar (layout EN/FA, focus, scheduler counters, tick) and an arrow cursor; the milestone-11 shell runs in a terminal window (its task, key ring and shaped RTL rendering kept — the fixed terminal panel and milestone-8 click button are superseded) next to a Persian/English file viewer rendering shaped RTL text from the chunked 36px glyph atlas (drawn scaled 2/3); shell gained `open`/`windows`/`terminal`/`rm` — QMP pointer + HMP sendkey verified: focus/drag/close viewer, reopen with `open /notes/fa.txt`, Persian `echo سلام دنیا`, write+cat round-trip, drag terminal, scheduler/EL0 tasks running underneath (`make test-gui` in `kernel/arch/aarch64/`; screenshot in `docs/screenshot-m13.png`)
-- [x] Storage driver (Milestone 14): polled virtio-mmio `virtio-blk` driver (`src/blk.rs`, modern v2 + legacy v1 transports, 512-byte sector read/write, optional `VIRTIO_BLK_F_FLUSH`, read-only detection, capacity from config space) plus a tiny `ParsaFS1` whole-ramfs snapshot format (sector-0 superblock, version/file-count/payload-length/FNV-1a checksum, paths + bytes stream) behind the `sync` shell command and boot-time restore; ramfs split into `src/ramfs.rs` (byte contents, shared by shell/GUI/ParsaFS) — QEMU-verified across boots with the same 1 MiB raw disk: boot 1 detects 2048 sectors (legacy, flush), sector read/write self-test PASS, `write /notes/persist.txt saved-across-reboots` + `sync` writes 5 files, disk magic `PARSAFS1`; boot 2 loads the snapshot before the shell starts and `cat`/`ls` show the persisted file; boot 3 with `-global virtio-mmio.force-legacy=false` verifies the modern transport reads it too (`make test-blk`; screenshot in `docs/screenshot-m14.png`; `make run-blk` for a persistent 16 MiB `parsaos.img`)
-- [x] x86_64 port (boot to long mode, serial, IDT+PIT ticks; desktop in milestone 20 and PE loader stub in milestone 22 below; shell/userspace/package parity with aarch64 still pending)
-- [x] App language prototype (Milestone 12): ParsaLang (`.parsa`) tree-walking interpreter on the host in `lang/` — lexer/parser/evaluator, variables, control flow, functions/closures, arrays, optional type annotations (runtime-checked for now), Persian strings/identifiers/digits + `{expr}` interpolation, line-numbered errors, REPL, examples in `lang/examples/`, `cargo test` green (see `lang/README.md`)
-- [x] App language compiler + VM (Milestone 15): host compiler `parsac` (`lang/src/pbc/`, unified with the M12 interpreter on one frontend in M16, see `lang/README.md`) turns `.parsa` into compact `PBC1` bytecode (variables/globals, functions + recursion, `if/else`, `while`, arithmetic/comparison, UTF-8 Persian strings with escapes and `{expr}` interpolation, Persian identifiers and ۰–۹ digits, `#` comments), with a reference host VM; `cargo test` green incl. checked-in `examples/hello.pbc` freshness. Declarative UI, static inference, arrays/closures in the compiled subset and AOT are still future work
-- [x] First native app written in our language: `lang/examples/hello.parsa` compiled to 413-byte `PBC1` `hello.pbc`, embedded in the kernel and run by the no_std bytecode VM (`kernel/arch/aarch64/src/vm.rs`: bounds-checked operands, 256-slot stack, 1M-instruction budget, 64 KiB output cap) via the shell command `parsa`; QEMU-verified output in the GUI terminal and serial (`[parsa] سلام 0!`, `شمارش کامل شد: 3`, `ParsaLang on ParsaOS: 42`, `6! = 720`, 148 instructions; `make test-parsa`; screenshot in `docs/screenshot-m15.png`)
-- [x] Unified language + run from file + format detection (Milestone 16): ParsaLang interpreter and `parsac` compiler now share ONE lexer/parser/AST (duplicated M15 frontend deleted; compiled subset grew `&&`/`||`/`not`, compound assignment, multi-arg `print`, `break`/`continue`, `for` over ranges; unsupported constructs error with line:col; `hello.pbc` still byte-identical; 44 lang tests). Shell `run <file>` / `parsa <file>` loads `.pbc` bytecode from ramfs (`/hello.parsa` + `/hello.pbc` seeded) and runs it on the in-kernel VM; `.parsa` source honestly reports in-kernel compile is not available yet (host `parsac`). Shell `file <name>` detects ELF / PE (MZ) / deb (ar) / tar.gz / tar.xz / tar.zst / tar / PBC1 / `.parsa` / text by magic bytes and names the compatibility profile it would use (native Parsa / Linux / Windows / legacy Win7 / archive-extract) — step 1 of the one-button compat-profile vision in `docs/COMPAT.md`; crafted header samples seeded under `/samples/` (`make test-file`, 42 checks). Assembly: boot/exception-entry/context-switch (aarch64) and boot/long-mode/timer stub (x86_64) are hand-written asm; documented wrappers consolidated in `kernel/arch/aarch64/src/arch_asm.rs`; future `asm` escape hatch designed in `lang/README.md` (not implemented)
-- [x] justOS-style UI redesign (Milestone 17): desktop restyled after justOS's design language (`docs/design.md` there) — rich mesh wallpaper (teal/violet glows over deep navy, computed once, dithered), glass windows (#10121A at ~84% alpha-blended over the wallpaper, 26px outer radius, thin light border, top sheen, soft shadow, orange circular close control, app icon chip + title, dark content well with small inner corners), floating dynamic dock (centered glass pill: Terminal/Files/ParsaLang/Settings vector icons, hover tooltip + pressed state, running dots, clock + EN/FA layout, click opens/focuses), minimal top glass pills (ParsaOS + «پارسا» brand, layout + uptime clock), white/muted text hierarchy (#FFFFFF/#B4B4BC/#CCCCCC, success #4ADE80 for prompt), 8px-grid insets; all M13 functionality kept (drag/focus/close, EN/FA keyboard, shell, run/file) — QEMU-verified: `make test`, `test-gui`, `test-shell`, `test-file` PASS; screenshot `docs/screenshot-m17.png`
-- [x] Linux ELF loader + syscall profile (Milestone 18): static ELF64 aarch64 ET_EXEC/ET_DYN (PIE/static-pie) loaded from ramfs into an EL0 process (`kernel/arch/aarch64/src/elf.rs`) — PT_LOAD segments mapped with per-segment perms (RX code, RO/RW data, BSS zero, W^X), R_AARCH64_RELATIVE/RELR relocations applied, 64 KiB stack with guard hole carrying argc/argv/envp/auxv (AT_PHDR/AT_PAGESZ/AT_ENTRY/AT_RANDOM/AT_EXECFN), brk heap + anonymous mmap arena; per-task syscall profile dispatch (native Parsa ABI vs Linux numbers): read/write/openat (read-only ramfs)/close/fstat/lseek/ioctl(-ENOTTY)/brk/mmap/munmap/mprotect/uname/getpid/clock_gettime/getrandom/sched_yield/exit/exit_group, unknown -> -ENOSYS logged once. Shell `run /hello.elf [args...]` (seeded 6.8 KB freestanding static PIE from `apps/hello-linux/hello.c`, built by `tools/build_hello_elf.sh` with clang+ld.lld, checked in) runs it, output to terminal + serial, exit code reported, frames reaped after exit (repeated runs clean); ET_EXEC below 0x80000000 is rejected with an honest error (dynamically linked PT_INTERP programs were rejected then; milestone 25 below loads them) — QEMU-verified: `make test-elf` (program self-checks write/argv/envp/auxv/uname/brk/mmap/read-EOF/fstat/-EBADF/-ENOSYS/openat, exit_group(7), second run pid 101; screenshot `docs/screenshot-m18.png`), regressions `make test`/`test-gui`/`test-shell`/`test-file` PASS. Follow-up: writable ramfs + Linux fd layer — `openat` create/trunc/append/exclusive/directory, read/write on files and pipes, `mkdirat`/`unlinkat`/`renameat`/`faccessat`/`newfstatat`/`getdents64`, `ftruncate`, `dup`/`dup3`, `fcntl` (F_DUPFD/F_GETFD/F_SETFD/F_GETFL/F_SETFL), `pipe2`, busy-wait `nanosleep`/`clock_nanosleep`; ramfs tracks explicit directories (mkdir/rmdir/ENOTEMPTY) and deep paths; terminated task stacks are reclaimed so repeated runs do not leak or fragment frames. New freestanding fixture `apps/hello-linux/fs.c` -> `/fs.elf` (built by `tools/build_hello_elf.sh`, run by `make test-elf`) checks the whole surface and exits 9. Real-libc follow-up: `/musl.elf` is a genuine musl libc aarch64 static-PIE binary (38 KB, `apps/hello-linux/musl.c`, built by `tools/build_musl_elf.sh` with zig) that runs musl startup, `printf`/`snprintf`, `malloc`, `fopen`/`fprintf`/`fgets`/`fclose`, `unlink` and `getpid` on ParsaOS and exits 11 — verified in `make test-elf`
+```sh
+qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 512M \
+  -device ramfb -device virtio-keyboard-device -device virtio-tablet-device \
+  -serial mon:stdio -kernel parsalang-v0.25.0-aarch64-kernel
+```
 
-- [x] Package install (Milestone 19): bounded gzip/DEFLATE and ar/.deb/ustar parsing with traversal/symlink/size safety; `Depends`/`Pre-Depends`, alternatives and Debian version relations resolve from local .deb files staged under `/var/cache/parsa/debs/`, installing dependencies first and recording package status at `/var/lib/dpkg/status`. The M24 QEMU case runs the ELF payload from gzip, xz and zstd debs. Missing dependencies fail with a cache hint; network fetch and upgrades are not implemented. Host dependency, zstd corruption and output-cap tests are included. QEMU and host tests run in `.github/workflows/m24-package.yml`; it uploads the serial log and `screenshot-m19.png` as evidence. Milestone 23 adds XZ-compressed package support; zstd-compressed `control.tar.zst`/`data.tar.zst` is also decoded with bounded output.
-- [x] x86_64 desktop (Milestone 20): Bochs VBE 1280x720x32 framebuffer via std VGA (PCI BAR + VBE ports, 4 GiB identity map), M17-style glass desktop (mesh wallpaper, glass terminal window, floating dock, brand/layout pills), PS/2 keyboard IRQ1 scancode decoding with typed echo + Alt+Shift EN/FA indicator (Latin glyphs only on x86 for now); QEMU `make -C kernel/arch/x86_64 test-desktop`, screenshot `docs/screenshot-m20.png`
-- [x] Settings app + minimize (Milestone 21): real Settings window from the dock (wallpaper hue swatches teal/sunset/forest regenerating the mesh, keyboard layout toggle, about), yellow minimize button on windows, dock click restores minimized windows, running dots include Settings; QEMU `make test-settings`, screenshot `docs/screenshot-m21.png`
-- [x] PE loader stub (Milestone 22, Windows profile step 1): PE32+ x86-64 parser/loader in the x86_64 kernel (`kernel/arch/x86_64/src/pe.rs`) — sections mapped into an image buffer, import descriptors walked, IAT patched to kernel Win32 stubs (kernel32 WriteConsoleA/GetStdHandle/ExitProcess, unsupported imports named + rejected), entry called natively, ExitProcess unwinds to the loader with its code; crafted `apps/hello-windows/hello.exe` (hand-assembled, `tools/build_hello_exe.py`) prints via WriteConsoleA and exits 42 in QEMU. Ring-0 only, no relocations/TLS/real DLLs yet — honest stub toward the legacy-Win7 profile in `docs/COMPAT.md`
-- [x] XZ decoder (Milestone 23): in-kernel XZ/LZMA2 decompressor (`src/xz.rs`, from the format specification, no copied code — see `NOTICE.md`) so real distro `.deb`s install: stream header/footer + CRC32, block headers (compressed/uncompressed size fields, filter specs), LZMA2 chunks (uncompressed, dictionary/state/props resets, lc/lp/pb, end marker), checks None/CRC32/CRC64/SHA-256 verified, index + stream padding validated, concatenated streams; BCJ/delta/LZMA1 filters and bzip2 payloads rejected by name. Dictionary is a window over the output buffer (no separate allocation), so preset-6 8 MiB / preset-9 64 MiB dictionary streams decode within the 1 MiB package cap. `pkg.rs` accepts `control.tar.xz`/`data.tar.xz`, `control.tar.zst`/`data.tar.zst`, and top-level `.tar.xz`/`.tar.zst` (magic-detected); crafted XZ samples seeded (`/hello-parsa-xz.deb`, `/hello-tar.tar.xz`), built by `tools/build_sample_packages.py`; zstd deb and top-level tar samples are covered by the M24 package checks. QEMU and host evidence is uploaded by `.github/workflows/m24-package.yml`.
+x86_64 desktop with the bare-metal disk image:
 
-- [ ] zstd + Debian dependencies (Milestone 24, tests in progress): `.deb` `control.tar.zst`/`data.tar.zst` and top-level `.tar.zst` decode with a bounded `no_std` decoder; `Depends`/`Pre-Depends` resolve local staged packages, install in dependency order, and record `/var/lib/dpkg/status`. Missing dependencies report the cache path; network fetch and upgrades are not implemented. Aggregate staged payloads are capped at 4 MiB. Fixture and corruption/output-cap tests are included; `.github/workflows/m24-package.yml` runs host tests and a QEMU package test and uploads serial/screenshot evidence. CI pending the expanded run of host tests, `cargo test` in lang, and QEMU `test`, `test-elf`, `test-shell`, `test-gui`, `test-file`, `test-pkg`; screenshots are 1280×720 and serial logs/screenshots are attached to the [M24 workflow run](https://github.com/drydevil2007-git/ParsaOS/actions/runs/52383463113).
+```sh
+qemu-system-x86_64 -m 512M -vga std -drive format=raw,file=parsalang-v0.25.0-x86_64-bios.img
+```
 
-- [x] Linux dynamic linking (Milestone 25): the kernel acts as the dynamic linker (`src/dynlink.rs` + `src/elf.rs`) — PT_INTERP programs are accepted (the interpreter path is recorded, not executed; no ld-linux/glibc/musl is shipped, so a program still needs its libc present in ramfs), DT_NEEDED libraries are searched in ramfs (DT_RUNPATH/DT_RPATH with `$ORIGIN`, program directory, `/lib`, `/usr/lib`, multiarch dirs), loaded transitively and deduplicated by SONAME, each at its own bias in the 0x90000000 library region with per-segment perms/W^X and PT_GNU_RELRO hardening after relocation. PT_DYNAMIC parsing (DT_SYMTAB/STRTAB, DT_HASH/DT_GNU_HASH symbol counts, DT_RELA/DT_JMPREL/DT_RELR), cross-object symbol resolution in load order (interposition, protected visibility, weak-undefined = 0, undefined symbols named), eager binding of R_AARCH64_RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT/COPY/IRELATIVE and TLS TPREL64/DTPREL64/DTPMOD64/TLSDESC; static TLS block (AArch64 variant I, 16-byte TCB) with TPIDR_EL0 saved/restored per task, synthetic `__tls_get_addr`/TLSDESC resolver stub page (AT_BASE), DT_INIT/DT_INIT_ARRAY constructors + IFUNC resolvers run from a generated EL0 trampoline before entry, auxv AT_PHDR/AT_ENTRY/AT_BASE correct. Fixtures from `tools/build_hello_dyn.sh` (clang+ld.lld, freestanding): `/hello-dyn.elf` -> `/lib/libparsa.so` -> `/usr/lib/libparsa-base.so`, seeded in ramfs; the program checks auxv, PLT calls, ABS64 pointers, shared exported data, constructors, lib BSS and TLS (local-exec/initial-exec/global-dynamic) and exits 9 — QEMU-verified twice per boot plus missing-library and library-as-program error paths (`make test-dyn`; screenshot `docs/screenshot-m25.png`), regressions `make test`/`test-elf`/`test-shell`/`test-pkg` and lang `cargo test` PASS. Honest limits: no symbol-version checks, no lazy binding/dlopen, no TLS surplus, DT_TEXTREL rejected, and still one Linux process at a time — fork/clone/execve/wait4 return -ENOSYS (per-task Linux state is the next step there)
+or with the ISO:
 
-- [x] Realistic Windows profile (Milestone 26): the x86_64 kernel now loads real PE32+ DLLs and runs PE processes at CPL3 in an isolated user address space. A runtime GDT/TSS plus per-process page tables keep the kernel identity map supervisor-only while the image (5 GiB), 64 KiB stack (6 GiB), DLL region (6.5 GiB) and syscall trampoline page (7 GiB) are U/S=1; Win32 calls go through `syscall` stubs (`mov r10, rcx; mov eax, id; syscall; ret`) into `usermode.rs`, which switches to a dedicated kernel stack, saves the user frame, dispatches in `pe.rs`, and returns with `iretq`; ring-3 faults kill only the process (`#PF ... process killed (user isolation OK)`). The PE loader maps sections with per-page RX/RW/NX permissions, applies DIR64 base relocations when an image is not at its preferred base, parses export directories, and resolves imports across built-in Win32 API DLLs (kernel32: WriteConsoleA/GetStdHandle/ExitProcess/GetTickCount/Sleep/GetModuleHandleW; user32: CreateWindowExW/ShowWindow/UpdateWindow/GetMessageW/DispatchMessageW/PostQuitMessage/DefWindowProcW/TextOutW/MessageBoxW/BeginPaint/EndPaint/GetClientRect/InvalidateRect/SetWindowTextW/DestroyWindow/GetSystemMetrics) and real PE DLL fixtures (`parsa_ui.dll` exports `parsa_banner`, imports kernel32, carries a DIR64 fixup and is relocated from 0x1b0000000 to 0x1a0000000). user32 window APIs map onto an x86_64 desktop window manager (glass titlebar window, text lines, PS/2 key queue -> WM_CHAR); fixtures `parsa_ui.dll`, `wingui.exe`, `isolation.exe` are generated by `tools/build_win_fixtures.py` (hand-built PE files, embedded assembled machine code, no toolchain needed). QEMU `make -C kernel/arch/x86_64 test-desktop` verifies the DLL relocation/export call, `hello.exe` exiting 42 at ring 3, the syscall kernel-pointer rejection plus direct ring-3 kernel write fault, and `wingui.exe` creating "ParsaOS Win32 Demo", painting text, receiving typed `hi` via WM_CHAR/TextOutW and exiting 0 on Enter (screenshot `docs/screenshot-m26.png`). Follow-up: ordinal imports, forwarded exports resolved at load time (`winlib.dll` ordinal-only + forwarded `WriteConsoleA` fixtures), real `WndProc` dispatch via a generated callback-return stub (`DispatchMessageW` calls the class WndProc in ring 3 with HWND/msg/wparam/lparam and returns through syscall), plus `GetCommandLineA`, `VirtualAlloc`/`VirtualFree`, `HeapAlloc`/`HeapFree`/`GetProcessHeap`, `CreateFileA`/`WriteFile`/`ReadFile`/`CloseHandle` (in-memory file store), `GetModuleFileNameA`, `SetWindowTextA`, `MessageBoxA`, `lstrlenA`, `GetLastError`/`SetLastError`, `GetCurrentProcessId`/`ThreadId`, `RegisterClassExA`/`CreateWindowExA`/`DefWindowProcA`; `winapp.exe` exercises them and exits 0. Real-compiler follow-up: `realwin.exe` (7.7 KB, `apps/hello-windows/realwin.c`, compiled by `tools/build_real_win.sh` with zig cc / mingw-w64 headers, no CRT, 4 sections, 22 imports from KERNEL32/USER32/GDI32) runs a real Win32 message loop, `RegisterClassExA`/`CreateWindowExA`/`GetMessageA`/`TranslateMessage`/`DispatchMessageA` with a `WndProc` callback, `TextOutA` (new GDI32/ANSI path), `GetDC`/`ReleaseDC`, heap/VirtualAlloc, file I/O and exits 7; the kernel now enables SSE/SSE2 (CR0/CR4) for compiled ring-3 code. Follow-up (v0.26): DLL entry points run with `DLL_PROCESS_ATTACH`; `LoadLibraryA` loads the checked-in real compiled `realwin_dll.dll` (real `DllMain` + exports) and calls it via a ring-3 callback; `RegCreateKeyExA`/`RegOpenKeyExA`/`RegSetValueExA`/`RegQueryValueExA`/`RegCloseKey` are implemented with an in-memory store; 32-bit stack parameters are masked correctly for compiled apps. Honest limits: no TEB/TLS, no DllMain detach, no disk-backed registry or multiple concurrent PE processes yet; x86_64 GUI text is Latin-only (Persian shaping stays on aarch64 for now).
+```sh
+qemu-system-x86_64 -m 512M -vga std -cdrom parsalang-v0.25.0-x86_64.iso
+```
 
+The aarch64 image also accepts `-device qemu-xhci -device usb-kbd` (USB
+keyboard), `-audiodev wav,id=snd0,path=out.wav -device
+virtio-sound-device,audiodev=snd0 -global virtio-mmio.force-legacy=false`
+(audio) and `-netdev user,id=n0 -device virtio-net-device,netdev=n0`
+(network).
 
-- [x] Database, printing, dongle (Milestone 27): a native SQL engine (`db.rs`, no_std + alloc) with CREATE/DROP TABLE, INSERT, SELECT (column lists, `*`, `COUNT(*)`, WHERE with AND/OR and = != <> < <= > >=, ORDER BY ASC/DESC, LIMIT), UPDATE, DELETE; Unicode/Persian identifiers and strings, escaped TSV persistence under `/var/lib/parsadb/<table>.db` so a `sync` survives reboot via ParsaFS, shell `db` / `db <sql>` / `db run <file.sql>` and a seeded `/sql/demo.sql`. Printing (`print.rs`) renders text (Latin + shaped RTL Persian via the M7 atlas and vendored RTL module) into a real PDF 1.4 document with uncompressed 612x792 RGB page images (pagination, header/footer), saved through `print <file> [out.pdf]` (default `/print/out.pdf`); `file` now detects `%PDF-` as a native Parsa document — the render-to-PDF path from `docs/COMPAT.md` (no physical printer driver yet). Dongle (`dongle.rs` + `sha256.rs` + `rsa.rs`): a signed `PARSADONGLE1` license token (vendor/licensee/app/seats/expires + RSA-1024 PKCS#1 v1.5 SHA-256 signature, Montgomery exponentiation with e=65537, demo vendor key in `tools/build_licenses.py`) verified against the embedded public modulus; `dongle` accepts `/etc/parsa-dongle.lic` and grants the app capability, `dongle verify /etc/parsa-dongle-bad.lic` rejects a tampered signature. Host tests `make test-m27-host` (SHA-256 vectors, RSA good/tampered vectors, SQL CRUD/WHERE/serialization, PDF structure/pagination); QEMU `make test-m27` runs two boots on a 1 MiB virtio-blk disk: demo SQL with Persian rows, interactive INSERT/COUNT/UPDATE/DELETE, valid + tampered dongle, `sync`, then reboot verifies `[db] loaded 1 table(s)` and persisted rows, `print /notes/fa.txt /out.pdf` (1 page, 4 lines, 3 Persian RTL) and `file /out.pdf` (screenshot `docs/screenshot-m27.png`). Follow-up (v0.26): PDF pages also carry an invisible selectable text layer (Helvetica, `3 Tr`) for Latin lines; the aarch64 xHCI driver reads a signed license token from LBA 0 of a USB mass-storage device via BOT/SCSI READ(10) and `dongle usb` verifies it (tested with `qemu-xhci` + `usb-storage`). Honest limits: the USB dongle is a raw-sector mass-storage token (not a custom HID/smartcard protocol), Persian text is still raster, the demo vendor private key is public test material, and there is no physical printer driver yet.
+To try the x86_64 image on a real PC, write the isohybrid ISO to a USB stick
+with [`tools/write_usb.py`](tools/write_usb.py) and follow the checklist in
+[`docs/HARDWARE.md`](docs/HARDWARE.md) (disable Secure Boot, USB keyboard on
+a rear port, no hubs).
 
-- [x] Network and browser (Milestone 28): a polled virtio-net-mmio driver (`net.rs`, modern v2 + legacy v1 transports, RX/TX virtqueues with 16 buffers each, MAC from config space, no interrupts — bounded `cntvct_el0` deadlines because the shell runs with IRQs masked) and a small IPv4 stack on top: static 10.0.2.15/24 configuration (gateway 10.0.2.2, DNS 10.0.2.3 — QEMU user-net defaults), ARP cache + request/reply resolution, ICMP echo request/reply, UDP, a DNS A-record resolver, and a single-connection TCP client (active open, in-order receive with overlap trimming and duplicate-ACK handling, graceful FIN close) carrying HTTP/1.0 GET with Content-Length/chunked decoding. Protocol encode/decode lives in `netstack.rs` (checksums, Ethernet/ARP/IPv4/ICMP/UDP/DNS/TCP/HTTP/URL). The browser app (`browser.rs`) parses an HTML subset (title, h1-h3, paragraphs/divs, ul/li, pre/code, inline links with href, hr, entities, script/style/comment skipping) into styled blocks and wraps them into screen lines by the shaped Persian glyph metrics, rendered in a new draggable `Browser` window (`gui.rs`) with heading/body/code/link styles, URL + line-position status bar, scrollbar thumb, mouse-wheel scrolling (REL_WHEEL) and shell `scroll <n>`; shell commands `ifconfig`/`ip`, `ping <ip|host>`, `wget <url> [out]`, `browse <url>`, `scroll <n>`. Host tests `make test-m28-host` (17 tests: RFC 1071 checksum vector, Ethernet/ARP/IPv4/ICMP/UDP/TCP round-trips + checksum verification, DNS query + compressed CNAME/A answer parsing, URL/IPv4 literals, HTTP Content-Length/chunked/404 parsing, HTML parser + wrapper + scroll state); QEMU `make test-m28` boots with `-netdev user,id=n0 -device virtio-net-device,netdev=n0` against a host HTTP server: `ifconfig`, `ping 10.0.2.2` (3/3 replies), `wget http://10.0.2.2:18080/data.txt` (HTTP 200 OK, 3040 bytes saved to ramfs and `cat`-verified), `browse http://10.0.2.2:18080/` (HTTP 200, 1985 bytes, 20 blocks, 49 lines, Persian RTL heading + English body rendered in the browser window) and `scroll 12` (screenshot `docs/screenshot-m28.png`). Follow-up (v0.26): DHCPv4 DORA client (`dhcp` command) configures IP/prefix/gateway/DNS/lease dynamically; TCP connections live in a table with a `netstat` summary. Honest limits: the HTTP client still uses one connection at a time, no retransmission timer or out-of-order reassembly (slirp delivers in order; gaps get duplicate ACKs), no IPv6, no TLS/HTTPS, no JavaScript/CSS layout, and DNS/HTTP only through the configured resolver/gateway.
+## Repository layout
 
-- [x] App Store and system updates (Milestone 30): the App Store catalog (`apps/store/catalog.tsv`, seeded at `/etc/store/catalog.tsv`; `store.rs` parses/searches/formats entries) lists local apps with installed state derived from `/var/lib/dpkg/status` plus `/apps/<name>/` files: shell `store`, `store search <term>`, `store info <name>`, `store install <name>` (reuses the M19 package installer and dependency resolver, installing e.g. `hello-parsa` + `parsa-runtime`), `store remove <name>` (refuses when another installed package depends on it, removes its `/apps/<name>/` files and status record) and `store open` for a new draggable App Store window (`gui.rs`, `WinKind::Store`) with app cards, installed badges and clickable Install/Remove buttons that toggle apps through the same install/remove path. System updates (`update.rs`): signed `PARSAUPDATE1` bundles (text header with version/release/SHA-256/RSA-1024 PKCS#1 v1.5 signature over the header + binary payload of path/data records, `0xFFFFFFFF` length = delete) generated by `tools/build_updates.py` with the demo vendor key and seeded under `/var/cache/parsa/updates/` (valid 0.23, tampered-checksum and bad-signature fixtures); `update`/`update check` verifies every bundle and lists newer versions, `update apply <file>` checks the payload checksum and signature before touching ramfs, backs up replaced files under `/var/lib/parsa/update/backup/`, applies writes/deletes, bumps `/etc/parsaos-release` (0.22 -> 0.23) and writes rollback state, `update status` shows version + active rollback, `update rollback` restores backups/deletes added files and returns to 0.22; tampered and forged bundles are rejected with named errors. Host tests `make test-m30-host` (13 tests: catalog parse/search/format, header/payload round-trip, traversal/duplicate/truncation rejection, checksum + signature failure paths, real signed bundle verify + tamper detection, version compare, rollback state round-trip); QEMU `make test-m30` runs two boots on a 1 MiB virtio-blk disk: boot 1 lists/inspects/installs/removes apps (`run /apps/hello-parsa/usr/bin/hello` executes the installed ELF, `store remove parsa-runtime` refused), opens the App Store window and installs `hello-parsa-xz` by clicking its Install button, checks `update` (0.23 available, tampered/badsig rejected), applies 0.23 (2 updated, 1 added, 1 removed; `/welcome.txt` + Persian line updated), rejects tampered/badsig on apply, and `sync`s; boot 2 confirms installed apps and 0.23 persisted, reads the relnotes, then `update rollback` restores `/welcome.txt`, `/notes/todo.txt` and `/etc/parsaos-release` to 0.22 (screenshot `docs/screenshot-m30.png`). Follow-up (v0.26): `store sync <http://catalog-url>` fetches a remote catalog, entries can point at `http://` package URLs and `store install` downloads the `.deb` before installing; updates can stack up to 16 steps with per-step backups and `update rollback` pops one step at a time (tested 0.24 -> 0.23 -> 0.22). Honest limits: HTTP-only remote catalog (no HTTPS, no automatic dependency download), the demo update signing key is public test material, and updates only replace/add/delete ramfs files (no kernel image or disk partition flashing).
-
-- [x] Real hardware (Milestone 29): three paths towards real machines. Sound: a polled virtio-snd-mmio driver (`sound.rs`, modern v2 + legacy v1, control queue 0 for PCM_INFO/SET_PARAMS/PREPARE/START/STOP/RELEASE and tx queue 2 for playback with bounded `cntvct_el0` deadlines) and a pure integer tone synthesizer (`audio.rs`: 64-entry sine table, 32-bit phase accumulator, 10 ms fade, stereo S16LE 44.1 kHz); shell `sound` and `beep [freq] [ms]`. USB: PCIe ECAM enumeration (`0x40_1000_0000`, class 0C:03:30, BAR sizing + assignment into the PCIe MMIO window), an xHCI controller driver (`usb.rs`: reset, DCBAA/command/event rings + ERST, port reset, Enable Slot, Address Device, GET_DESCRIPTOR, SET_CONFIGURATION, HID SET_PROTOCOL(boot), Configure Endpoint for the interrupt-IN endpoint, polled transfer events) and boot-protocol report decoding (`usbhid.rs`), with `usb::poll()` in the idle loop pushing decoded keys into the same key ring as the virtio keyboard; shell `usb`. Boot on a PC: the x86_64 kernel now takes its framebuffer from multiboot1 — `tools/build_boot_image.py` assembles a self-contained MBR + stage2 loader (keystone, no build-time dependency) that loads the ELF at LBA 32, enters protected mode, sets a 1280x720x32 VBE mode through INT 10h and builds the multiboot info; `desktop.rs` uses the multiboot framebuffer first and falls back to Bochs VBE — and `tools/make_iso.sh` wraps the same kernel in a GRUB multiboot ISO (`gfxpayload=1280x720x32,...`). Host tests `make test-m29-host` (6 tests: tone length/fade/stereo, frequency/amplitude, chunked rendering, boot report parsing, press edges, usage mapping); QEMU `make test-m29` boots with `virtio-sound-device` on a WAV audiodev and `qemu-xhci` + `usb-kbd` (no virtio keyboard): `sound`, `beep 440 500` (22050 frames, 88200 bytes, 22 chunks; the host checks the WAV is 44.1 kHz stereo S16 with peak 12000 and 261 zero crossings ≈ 440 Hz), `usb` (slot 1, port 5, HID keyboard EP0x81 IN) and `echo usb-ok` typed over the USB keyboard (screenshot `docs/screenshot-m29.png`); `make -C kernel/arch/x86_64 test-bios` boots the raw disk image under QEMU/SeaBIOS and verifies the multiboot framebuffer 1280x720x32, desktop, PE apps and PS/2 input (screenshot `docs/screenshot-m29-bios.png`), while `test-iso` boots the GRUB ISO (`docs/screenshot-m29-iso.png`). x86_64 real-hardware follow-up: Intel HDA PCI audio driver (`src/hda.rs`: controller reset, immediate codec commands, AFG/DAC/pin node walk, amp unmute, stereo S16 44.1 kHz output stream, 128-byte-aligned BDL) plays a 440 Hz boot self-test verified by `make -C kernel/arch/x86_64 test-hda` (WAV frame/crossing checks); xHCI USB boot-keyboard driver (`src/usb.rs`: PCI BAR discovery/assignment, port reset, slot/address, descriptors, HID boot protocol, interrupt-IN TRBs, usage decode into the desktop key queue) verified by `make -C kernel/arch/x86_64 test-usb` with `qemu-xhci` + `usb-kbd` typing into the Win32 window; `tools/make_iso.sh` loads `all_video` and sets `gfxmode`/`gfxpayload` so the GRUB multiboot ISO boots under OVMF UEFI (`make -C kernel/arch/x86_64 test-iso-uefi`, screenshot `docs/screenshot-m29-uefi.png`) as well as BIOS, and the kernel's Bochs VBE fallback covers GOP-less firmware. Physical-hardware prep follow-up: HDA now ranks Intel/AMD chipset controllers above GPU HDMI/DP audio functions (a desktop PC often enumerates the GPU function first), prefers Realtek analog codecs and line-out pins, enables HP-out drive, and 128-byte-aligns the sample buffer; xHCI performs the `USBLEGSUP` BIOS handoff, scans every root port and skips non-keyboard devices until it finds a HID boot keyboard; both drivers map firmware 64-bit BARs above 4 GiB with uncached 2 MiB identity pages instead of forcing them below 4 GiB; GRUB also requests 1920x1080/1600x900/1366x768 modes. `tools/write_usb.py` lists removable USB disks and writes the isohybrid ISO or BIOS image with confirmation/verification, `tools/hw_report.ps1` collects PC hardware facts, and `docs/HARDWARE.md` records the test matrix, the ASUS PRIME H610M-K D4 / i3-12100F / RX 580 / ALC897 / Intel xHCI 7ae0 machine profile and the physical boot checklist. Follow-up (v0.26): x86_64 desktop size is adaptive with a 1024x768 fallback (GRUB `gfxmode`/`gfxpayload`, BIOS stage2 accepts >=1024 wide/>=720 tall, 1280x720 preferred), and the xHCI driver polls root ports for hotplug keyboards (test-usb hot-attaches `usb-kbd` after boot). Honest limits: sound and USB are polled (no interrupts, root-port hotplug only, a single HID boot keyboard, no hubs/mice) and verified against QEMU's virtio-snd WAV backend, QEMU HDA and qemu-xhci rather than physical hardware; the PC boot path is BIOS/MBR + GRUB multiboot with VBE/GOP graphics (no SMP, no disk/USB boot drivers, real hardware untested).
-
-## Layout
-
-- `kernel/arch/aarch64/` — ARM64 kernel (working, QEMU-tested); `src/main.rs` is boot + module wiring, subsystems live in `src/{arch_asm,audio,blk,browser,db,dongle,dynlink,elf,exceptions,fb,filetype,font_fa,gic_timer,gui,handlers,heap,inflate,input,mmu,net,netstack,pkg,print,ramfs,rsa,sched,sha256,shell,sound,store,uart,update,usb,usbhid,user,vm,xz}.rs`, glyph atlas chunks in `src/font_fa/` (each file <55KB)
-- `kernel/arch/x86_64/` — x86_64 kernel (working, QEMU-tested): `src/main.rs` is multiboot/PVH -> long mode boot, serial, IDT+PIT, and the multiboot framebuffer handoff (milestone 29); `src/desktop.rs` is the VBE/multiboot framebuffer desktop + PS/2 keyboard + Win32 window manager (milestones 20/26/29); `bios_test.py` boots the BIOS disk image or GRUB ISO; `src/usermode.rs` is the ring-3 address space, GDT/TSS, syscall entry and fault handling (milestone 26); `src/pe.rs` is the PE32+ exe/DLL loader + Win32 syscall surface (milestones 22/26, ordinal/forwarded exports + WndProc callbacks); `src/hda.rs` is the Intel HDA audio driver and `src/usb.rs` the xHCI USB keyboard driver (real-hardware follow-up)
-- `kernel/text/` — RTL shaping/bidi (GPL, derived from justOS; `cargo test` there)
-- `kernel/input/` — keyboard layout data (Persian ISIRI 9147)
-- `lang/` — ParsaLang, the independent zero-dependency application programming language: syntax reference in `lang/SYNTAX.md` / `lang/SYNTAX.fa.md`, design in `lang/DESIGN.md`, M12 interpreter + M15 `parsac` PBC1 compiler/reference VM + examples in `lang/README.md` / `lang/examples/`
-- `apps/` — sample/test applications: `apps/hello-linux/` (M18 Linux ELF test program + `fs.c` writable-fs/pipe fixture + `musl.c`/`musl.elf` real musl libc static-PIE binary), `apps/hello-dyn/` (M25 dynamic-linking fixtures), `apps/hello-windows/` (M22 hello.exe + M26 parsa_ui.dll / wingui.exe / isolation.exe + winlib.dll / winapp.exe + realwin.c / realwin.exe compiled Win32 PE), `apps/packages/` (M19+M23 sample .deb / tar.gz / tar.xz packages), `apps/store/catalog.tsv` (M30 App Store catalog), `apps/updates/` (M30 generated update bundles)
-- `docs/` — architecture and design documents (incl. `docs/COMPAT.md`: one-button compatibility profiles for exe/deb/tar.gz apps; `docs/HARDWARE.md`: real-hardware test matrix, PC profile and USB boot guide)
-- `tools/` — host-side generators for the checked-in sample binaries and glyph atlas (see "Checked-in binaries and screenshots" below)
+- `kernel/arch/aarch64/` — ARM64 kernel and its QEMU test drivers:
+  `src/main.rs` is boot + module wiring; subsystems live in
+  `src/{arch_asm,audio,blk,browser,db,dongle,dynlink,elf,exceptions,fb,filetype,font_fa,gic_timer,gui,handlers,heap,inflate,input,mmu,net,netstack,pkg,print,ramfs,rsa,sched,sha256,shell,sound,store,uart,update,usb,usbhid,user,vm,xz}.rs`,
+  with the glyph atlas chunks in `src/font_fa/`.
+- `kernel/arch/x86_64/` — x86_64 kernel and its QEMU test drivers:
+  `src/main.rs` (multiboot/PVH boot, long mode, serial, IDT+PIT, framebuffer
+  handoff), `src/desktop.rs` (VBE/multiboot desktop, PS/2 keyboard, Win32
+  window manager), `src/usermode.rs` (ring-3 address space, GDT/TSS, syscall
+  entry, fault handling), `src/pe.rs` (PE32+ EXE/DLL loader + Win32 call
+  surface), `src/hda.rs` (Intel HDA audio driver), `src/usb.rs` (xHCI USB
+  keyboard driver).
+- `kernel/text/` — RTL shaping/bidi (GPL, derived from justOS; `cargo test`).
+- `kernel/input/` — Persian ISIRI 9147 keyboard layout data.
+- `lang/` — ParsaLang: shared lexer/parser/AST, interpreter, `parsac` PBC1
+  compiler and VM, examples in `lang/examples/`, tests, syntax reference
+  (`lang/SYNTAX.md`, `lang/SYNTAX.fa.md`), design in `lang/DESIGN.md`.
+- `apps/` — fixture sources and checked-in binaries: `apps/hello-linux/`
+  (Linux ELF fixtures + `musl.c`/`musl.elf`), `apps/hello-dyn/` (dynamic
+  linking fixtures), `apps/hello-windows/` (PE fixtures + `realwin.c`/`realwin.exe`),
+  `apps/packages/` (sample `.deb`/tar packages), `apps/store/catalog.tsv`,
+  `apps/updates/` (generated update bundles).
+- `docs/` — [`docs/COMPAT.md`](docs/COMPAT.md) (one-button compatibility
+  profiles for exe/deb/tar.gz apps), [`docs/HARDWARE.md`](docs/HARDWARE.md)
+  (real-hardware test matrix, PC profile and USB boot guide),
+  [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) (release notes).
+- `tools/` — host-side fixture generators, host test scripts, `write_usb.py`
+  and `hw_report.ps1`.
 
 ## Principles
 
@@ -175,19 +383,48 @@ as the script's first argument to write it somewhere else.
 3. Small, checkable milestones; every step verified in QEMU before moving on.
 4. Apps written in our own language, designed for this OS.
 
-## Releases
+## Honest limits
 
-Tagged releases are built and published by the `ParsaLang Release` workflow
-(`.github/workflows/release.yml`): it runs the full test suite, then attaches
-the aarch64 and x86_64 kernels, the x86_64 BIOS disk image and GRUB ISO, boot
-logs, test screenshots and `SHA256SUMS` to the GitHub release. Release notes
-for the current version live in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md).
+- **Physical hardware is untested**: HDA audio, xHCI USB and the BIOS/GRUB/UEFI
+  boot paths are verified in QEMU (intel-hda, qemu-xhci + usb-kbd,
+  SeaBIOS/OVMF) only; the USB writer and checklist are ready for the first
+  physical boot.
+- **USB**: no hub support; a single HID boot keyboard on x86_64 (root-port
+  hotplug polling is supported), polled xHCI/HDA; aarch64 reads a raw-sector
+  USB mass-storage dongle token, no mice.
+- **Linux profile**: one ELF process at a time — no
+  `fork`/`clone`/`execve`/`wait4`, signals or sockets; real binaries needing
+  those do not run yet.
+- **Windows profile**: no TEB/GS TLS or TLS callbacks, no `DllMain` detach,
+  no disk-backed registry/file I/O or multiple concurrent PE processes; apps
+  that depend on UCRT/msvcrt DLLs are not supported yet.
+- **Network**: no HTTPS/TLS, IPv6 or JavaScript/CSS layout; the HTTP client
+  still uses one connection at a time even though the TCP table supports
+  multiple sockets.
+- **Packages and updates**: remote catalog sync is HTTP-only and does not
+  download transitive dependencies automatically; the dongle and update
+  signing keys are public demo keys; rollback stacks up to 16 steps and
+  updates only replace/add/delete ramfs files.
+- **Printing**: PDF pages are raster images with an invisible Latin text
+  layer (Persian stays raster); no physical printer driver, and the USB
+  dongle is a raw-sector mass-storage token rather than a custom HID/smartcard
+  protocol.
+- **x86_64 desktop**: GUI text is Latin-only, Secure Boot must be disabled,
+  no AHCI/NVMe storage driver; a 1024×768x32 fallback is implemented.
 
-## Contributing and roadmap
+## Contributing
 
 Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the
 layout, requirements, build/test commands and PR process, and
-[`ROADMAP.md`](ROADMAP.md) for what is still open (real hardware, deeper
-Linux/Windows compatibility, ParsaLang next steps, community and App
-Store/update follow-ups). Bug and feature reports can use the GitHub issue
-templates.
+[`ROADMAP.md`](ROADMAP.md) for open work (real hardware, deeper Linux/Windows
+compatibility, ParsaLang next steps, community and App Store/update
+follow-ups). Bug and feature reports can use the GitHub issue templates.
+
+## License
+
+GPL-3.0-or-later — see [`LICENSE`](LICENSE). ParsaOS is free software: you may
+use, study, share and improve it under those terms. Derived parts from
+[justOS](https://github.com/justapps-it/justOS) (RTL shaping, Persian keymap
+data, desktop design tokens) are credited in [`NOTICE.md`](NOTICE.md); the
+ParsaLang language itself is original and independent. The generated glyph
+atlas is distributed under the SIL Open Font License 1.1 (see `NOTICE.md`).

@@ -367,7 +367,7 @@ fn read_multiboot_fb(mbi: u64, magic: u64) -> Option<desktop::BootFb> {
             "  boot: multiboot framebuffer {}x{}x{} at {:#x} pitch {} type {}",
             width, height, bpp, addr, pitch, fb_type
         );
-        if fb_type != 1 || bpp != 32 || addr == 0 || width < desktop::W || height < desktop::H || pitch < width * 4 {
+        if fb_type != 1 || bpp != 32 || addr == 0 || width < 1024 || height < 720 || pitch < width * 4 {
             return None;
         }
         Some(desktop::BootFb { addr, pitch, width, height })

@@ -100,6 +100,18 @@ def main():
         ("/notes/todo.txt", None),
     ]
     good = bundle("0.23", "ParsaOS 0.23 update", records)
+    records24 = [
+        ("/welcome.txt",
+         "Welcome to ParsaOS 0.24!\n"
+         "سلام، به پارسا خوش آمدید — نسخهٔ ۰٫۲۴\n"
+         "This second signed update stacks on 0.23 for multi-step rollback.\n".encode("utf-8")),
+        ("/etc/parsaos-release", b"name=ParsaOS\nversion=0.24\n"),
+        ("/usr/share/parsa/relnotes-0.24.txt",
+         "ParsaOS 0.24 release notes\n"
+         "- Stacked signed updates with multi-step rollback\n"
+         "- Remote App Store catalog sync + HTTP package downloads\n".encode("utf-8")),
+    ]
+    good24 = bundle("0.24", "ParsaOS 0.24 update", records24)
 
     def flip_sig(sig):
         sig[10] ^= 0x01
@@ -112,6 +124,7 @@ def main():
     tampered = bundle("0.24", "ParsaOS 0.24 tampered fixture", records, payload_mutator=flip_payload)
     for name, data in (
         ("parsaos-0.23.pupd", good),
+        ("parsaos-0.24.pupd", good24),
         ("parsaos-0.24-tampered.pupd", tampered),
         ("parsaos-0.24-badsig.pupd", badsig),
     ):

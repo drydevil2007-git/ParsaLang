@@ -44,6 +44,34 @@ void entry(void) {
     } else out("[realwin] CreateFileA failed\n");
     HINSTANCE hi = GetModuleHandleA(0);
     out("[realwin] GetModuleHandleA="); out_num((DWORD)(unsigned long long)hi); out("\n");
+    HKEY hk = 0;
+    LONG rrc = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\ParsaOS", 0, 0, 0, KEY_ALL_ACCESS, 0, &hk, 0);
+    if (rrc == 0) {
+        const char *val = "yes";
+        rrc = RegSetValueExA(hk, "Demo", 0, REG_SZ, (const BYTE *)val, 4);
+        char rbuf[32];
+        DWORD rsz = sizeof(rbuf);
+        DWORD rtyp = 0;
+        if (rrc == 0) rrc = RegQueryValueExA(hk, "Demo", 0, &rtyp, (BYTE *)rbuf, &rsz);
+        RegCloseKey(hk);
+        if (rrc == 0 && rtyp == REG_SZ && rsz == 4 && rbuf[0] == 'y' && rbuf[1] == 'e' && rbuf[2] == 's' && rbuf[3] == 0)
+            out("[realwin] Registry ok\n");
+        else out("[realwin] Registry FAILED\n");
+    } else out("[realwin] Registry create FAILED\n");
+    HMODULE hd = LoadLibraryA("realwin_dll.dll");
+    if (hd) {
+        typedef DWORD (*fn0)(void);
+        typedef DWORD (*fn2)(DWORD, DWORD);
+        fn0 vfn = (fn0)(unsigned long long)GetProcAddress(hd, "real_dll_value");
+        fn2 afn = (fn2)(unsigned long long)GetProcAddress(hd, "real_dll_add");
+        if (vfn && afn) {
+            DWORD v = vfn();
+            DWORD s = afn(2, 3);
+            out("[realwin] DLL value="); out_num(v); out(" add="); out_num(s); out("\n");
+            if (v == 0x5A && s == 5) out("[realwin] real DLL ok\n");
+            else out("[realwin] real DLL FAILED\n");
+        } else out("[realwin] GetProcAddress FAILED\n");
+    } else out("[realwin] LoadLibraryA FAILED\n");
     WNDCLASSEXA wc;
     for (unsigned i = 0; i < sizeof(wc); i++) ((char *)&wc)[i] = 0;
     wc.cbSize = sizeof(wc);

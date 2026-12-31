@@ -87,6 +87,17 @@ DATA_LINE = "ParsaOS download test line %02d: the quick brown fox jumps over the
 DATA = "".join(DATA_LINE % i for i in range(1, 41)).encode("ascii")  # 3000 bytes
 
 
+REMOTE_CATALOG = (
+    "# Remote ParsaOS store catalog served over HTTP\n"
+    "hello-remote\tRemote Hello\t1.0\tDemos\t"
+    f"http://10.0.2.2:{PORT}/hello-remote.deb\t"
+    "App installed from a synced remote catalog and HTTP download\n"
+).encode("utf-8")
+REMOTE_DEB = open(
+    os.path.join(HERE, "../../../apps/packages/hello-remote.deb"), "rb"
+).read()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -95,6 +106,10 @@ class Handler(BaseHTTPRequestHandler):
             body, ctype = HTML.encode("utf-8"), "text/html; charset=utf-8"
         elif self.path == "/data.txt":
             body, ctype = DATA, "text/plain; charset=utf-8"
+        elif self.path == "/catalog.tsv":
+            body, ctype = REMOTE_CATALOG, "text/tab-separated-values; charset=utf-8"
+        elif self.path == "/hello-remote.deb":
+            body, ctype = REMOTE_DEB, "application/vnd.debian.binary-package"
         else:
             body, ctype = b"not found\n", "text/plain"
             self.send_response(404)
@@ -163,9 +178,16 @@ def main():
     try:
         log = run_boot([
             ("ifconfig", 1.0, False),
+            ("dhcp", 2.5, False),
+            ("ifconfig", 1.0, False),
+            ("netstat", 0.8, False),
             ("ping 10.0.2.2", 2.2, False),
             (f"wget http://10.0.2.2:{PORT}/data.txt /downloads/data.txt", 2.2, False),
             ("cat /downloads/data.txt", 1.2, False),
+            (f"store sync http://10.0.2.2:{PORT}/catalog.tsv", 4.0, False),
+            ("store", 1.2, False),
+            ("store install hello-remote", 4.0, False),
+            ("run /apps/hello-remote/usr/bin/hello", 3.0, False),
             (f"browse http://10.0.2.2:{PORT}/", 2.5, True),
             ("scroll 12", 1.0, False),
         ])
@@ -183,6 +205,9 @@ def main():
         "[shell] [net] gateway 10.0.2.2",
         "[shell] [net] dns 10.0.2.3",
         "[shell] [net] frames rx=",
+        "[shell] [net] DHCP lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3",
+        "[shell] [net] lease ",
+        "[shell] [net] tcp connections: 0 active",
         "[shell] [net] ping 10.0.2.2: reply seq=1",
         "[shell] [net] ping 10.0.2.2: 3/3 replies",
         f"[net] GET http://10.0.2.2:{PORT}/data.txt",
@@ -190,6 +215,11 @@ def main():
         f"[shell] saved /downloads/data.txt ({len(DATA)} bytes)",
         "[shell] ParsaOS download test line 01:",
         "[shell] ParsaOS download test line 40:",
+        "[shell] [store] synced 1 remote app(s) from http://10.0.2.2:18080/catalog.tsv",
+        "[shell] hello-remote 1.0 [available] (Demos) - Remote Hello",
+        "[store] downloaded http://10.0.2.2:18080/hello-remote.deb (",
+        "[shell] [store] installed hello-remote 1.0 (2 packages, 3 files)",
+        "[hello-elf] Hello from a Linux ELF on ParsaOS!",
         f"[browser] GET http://10.0.2.2:{PORT}/ -> HTTP 200 (",
         "[browser] title: ParsaOS Browser Demo | url:",
         "[gui] open browser (id",
@@ -202,7 +232,7 @@ def main():
         for m in missing:
             print("  -", m)
         sys.exit(1)
-    print(f"PASS: {len(checks)} checks (virtio-net, ping, wget, browse, scroll)")
+    print(f"PASS: {len(checks)} checks (virtio-net, dhcp, ping, wget, remote store, browse, scroll)")
 
 
 if __name__ == "__main__":

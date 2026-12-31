@@ -51,6 +51,8 @@ static mut HEAP_NEXT: u64 = 0;
 
 static mut CALLBACK_SAVE: [u64; 19] = [0; 19];
 static mut CALLBACK_ACTIVE: bool = false;
+static mut CALLBACK_DLLMAIN: bool = false;
+static STUB_PA: AtomicU64 = AtomicU64::new(0);
 
 static mut KSTACK: [u8; 32 * 1024] = [0; 32 * 1024];
 
@@ -376,6 +378,7 @@ pub(crate) fn user_reset() {
         POOL_NEXT = 0;
         HEAP_NEXT = 0;
         CALLBACK_ACTIVE = false;
+        CALLBACK_DLLMAIN = false;
         U_PML4.0[0] = table_addr(&raw const U_PDPT) | 0x7;
         for i in 0..4 {
             U_PDPT.0[i] = pdpt[i] | 0x3; // supervisor-only kernel identity map
@@ -637,6 +640,7 @@ pub(crate) fn read_utf16_n(va: u64, count: u64, out: &mut [u8]) -> Option<usize>
 /// `mov r10, rcx; mov eax, id; syscall; ret` (arg1 survives in r10).
 pub(crate) fn build_stubs(count: u32, callback_id: u32) -> bool {
     let Some(pa) = map_fresh(STUB_VA, 4096, false, true) else { return false };
+    STUB_PA.store(pa, Ordering::Relaxed);
     let mem = pa as *mut u8;
     unsafe {
         for id in 0..count {
@@ -676,9 +680,52 @@ pub(crate) fn build_stubs(count: u32, callback_id: u32) -> bool {
 }
 
 const CALLBACK_STUB_OFF: usize = 0xF00;
+const DLLMAIN_SYS_TRAMP_OFF: usize = 0x800;
+const DLLMAIN_CB_TRAMP_OFF: usize = 0x900;
 
 pub(crate) fn callback_stub() -> u64 {
     STUB_VA + CALLBACK_STUB_OFF as u64
+}
+
+/// Write a tiny ring-3 DllMain caller into the executable stub page.
+/// It calls `entry(hinst, DLL_PROCESS_ATTACH, 0)` with the Windows x64
+/// ABI; `via_syscall` returns through `SYS_DLLMAIN_RETURN` (initial
+/// load, called from `run_user`), otherwise it returns via `ret` to
+/// the callback stub (dynamic LoadLibraryA inside a syscall).
+pub(crate) fn prepare_dllmain_trampoline(entry: u64, hinst: u64, via_syscall: bool) -> u64 {
+    const SYS_CALL: [u8; 68] = [
+        0x48, 0x83, 0xec, 0x38, 0x48, 0xb9, 0x88, 0x77, 0x66, 0x55, 0x44,
+        0x33, 0x22, 0x11, 0x48, 0x89, 0x4c, 0x24, 0x20, 0xba, 0x01, 0x00,
+        0x00, 0x00, 0x45, 0x31, 0xc0, 0x48, 0xb8, 0x11, 0x22, 0x33, 0x44,
+        0x55, 0x66, 0x77, 0x88, 0xff, 0xd0, 0x85, 0xc0, 0x74, 0x07, 0x48,
+        0x8b, 0x44, 0x24, 0x20, 0xeb, 0x02, 0x31, 0xc0, 0x48, 0x83, 0xc4,
+        0x38, 0x49, 0x89, 0xc2, 0xb8, 0x34, 0x00, 0x00, 0x00, 0x0f, 0x05,
+        0x0f, 0x0b,
+    ];
+    const RET_CALL: [u8; 57] = [
+        0x48, 0x83, 0xec, 0x38, 0x48, 0xb9, 0x88, 0x77, 0x66, 0x55, 0x44,
+        0x33, 0x22, 0x11, 0x48, 0x89, 0x4c, 0x24, 0x20, 0xba, 0x01, 0x00,
+        0x00, 0x00, 0x45, 0x31, 0xc0, 0x48, 0xb8, 0x11, 0x22, 0x33, 0x44,
+        0x55, 0x66, 0x77, 0x88, 0xff, 0xd0, 0x85, 0xc0, 0x74, 0x07, 0x48,
+        0x8b, 0x44, 0x24, 0x20, 0xeb, 0x02, 0x31, 0xc0, 0x48, 0x83, 0xc4,
+        0x38, 0xc3,
+    ];
+    let (off, mut code): (usize, [u8; 68]) = if via_syscall {
+        (DLLMAIN_SYS_TRAMP_OFF, SYS_CALL)
+    } else {
+        let mut c = [0u8; 68];
+        c[..RET_CALL.len()].copy_from_slice(&RET_CALL);
+        (DLLMAIN_CB_TRAMP_OFF, c)
+    };
+    code[6..14].copy_from_slice(&hinst.to_le_bytes());
+    code[29..37].copy_from_slice(&entry.to_le_bytes());
+    let pa = STUB_PA.load(Ordering::Relaxed);
+    if pa != 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(code.as_ptr(), (pa as *mut u8).add(off), code.len());
+        }
+    }
+    STUB_VA + off as u64
 }
 
 /// Allocate zeroed user pages from the heap region and return their VA.
@@ -744,6 +791,28 @@ pub(crate) fn callback_active() -> bool {
     unsafe { CALLBACK_ACTIVE }
 }
 
+/// Like `callback_begin`, but marks the callback as a DllMain call so
+/// the return path logs it separately from WndProc.
+pub(crate) fn callback_begin_dllmain(
+    frame: *mut UserFrame,
+    target: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+) -> bool {
+    if callback_begin(frame, target, a1, a2, a3, a4) {
+        unsafe { CALLBACK_DLLMAIN = true; }
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn callback_is_dllmain() -> bool {
+    unsafe { CALLBACK_DLLMAIN }
+}
+
 /// Restore the frame saved by `callback_begin`, delivering the
 /// callback's return value as the original syscall's return value.
 pub(crate) fn callback_end(frame: *mut UserFrame, retval: u64) -> bool {
@@ -773,6 +842,7 @@ pub(crate) fn callback_end(frame: *mut UserFrame, retval: u64) -> bool {
         f.rsp = saved[17];
         f.ss = saved[18];
         CALLBACK_ACTIVE = false;
+        CALLBACK_DLLMAIN = false;
         true
     }
 }

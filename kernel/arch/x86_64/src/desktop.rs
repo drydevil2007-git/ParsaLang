@@ -9,10 +9,14 @@ use core::arch::global_asm;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-pub(crate) const W: usize = 1280;
-pub(crate) const H: usize = 720;
+pub(crate) const BASE_W: usize = 1280;
+pub(crate) const BASE_H: usize = 720;
+static WIDTH: AtomicUsize = AtomicUsize::new(BASE_W);
+static HEIGHT: AtomicUsize = AtomicUsize::new(BASE_H);
+fn logical_w() -> usize { WIDTH.load(Ordering::Relaxed) }
+fn logical_h() -> usize { HEIGHT.load(Ordering::Relaxed) }
 static FB: AtomicUsize = AtomicUsize::new(0);
-static PITCH: AtomicUsize = AtomicUsize::new(W * 4);
+static PITCH: AtomicUsize = AtomicUsize::new(BASE_W * 4);
 // Logical 1280x720 desktop is centered in larger VBE/multiboot
 // framebuffers (e.g. 1280x1024 or 1920x1080 on real PC BIOSes).
 static OFF_X: AtomicUsize = AtomicUsize::new(0);
@@ -103,10 +107,10 @@ pub(crate) fn win_create(title: &str, x: usize, y: usize, w: usize, h: usize) ->
                 let win = &mut WINS[i];
                 win.active = true;
                 win.visible = true;
-                win.w = w.clamp(240, W - 40);
-                win.h = h.clamp(160, H - 140);
-                win.x = x.min(W.saturating_sub(win.w + 10));
-                win.y = y.clamp(56, H.saturating_sub(win.h + 100));
+                win.w = w.clamp(240, logical_w().saturating_sub(40));
+                win.h = h.clamp(160, logical_h().saturating_sub(140));
+                win.x = x.min(logical_w().saturating_sub(win.w + 10));
+                win.y = y.clamp(56, logical_h().saturating_sub(win.h + 100).max(56));
                 let n = title.len().min(63);
                 win.title[..n].copy_from_slice(&title.as_bytes()[..n]);
                 win.title_len = n;
@@ -325,7 +329,7 @@ fn vbe_read(index: u16) -> u16 {
 
 fn pixel(x: usize, y: usize, rgb: u32) {
     let fb = FB.load(Ordering::Relaxed);
-    if fb != 0 && x < W && y < H {
+    if fb != 0 && x < logical_w() && y < logical_h() {
         let px = x + OFF_X.load(Ordering::Relaxed);
         let py = y + OFF_Y.load(Ordering::Relaxed);
         unsafe { *((fb + py * PITCH.load(Ordering::Relaxed) + px * 4) as *mut u32) = rgb };
@@ -333,7 +337,7 @@ fn pixel(x: usize, y: usize, rgb: u32) {
 }
 fn blend(x: usize, y: usize, rgb: u32, alpha: u32) {
     let fb = FB.load(Ordering::Relaxed);
-    if fb == 0 || x >= W || y >= H { return; }
+    if fb == 0 || x >= logical_w() || y >= logical_h() { return; }
     unsafe {
         let px = x + OFF_X.load(Ordering::Relaxed);
         let py = y + OFF_Y.load(Ordering::Relaxed);
@@ -346,15 +350,15 @@ fn blend(x: usize, y: usize, rgb: u32, alpha: u32) {
     }
 }
 fn rect(x: usize, y: usize, w: usize, h: usize, rgb: u32, alpha: u32) {
-    for yy in y..(y + h).min(H) {
-        for xx in x..(x + w).min(W) {
+    for yy in y..(y + h).min(logical_h()) {
+        for xx in x..(x + w).min(logical_w()) {
             if alpha >= 255 { pixel(xx, yy, rgb) } else { blend(xx, yy, rgb, alpha) }
         }
     }
 }
 fn rrect(x: usize, y: usize, w: usize, h: usize, r: usize, rgb: u32, alpha: u32) {
-    for yy in y..(y + h).min(H) {
-        for xx in x..(x + w).min(W) {
+    for yy in y..(y + h).min(logical_h()) {
+        for xx in x..(x + w).min(logical_w()) {
             let dx = if xx < x + r { x + r - xx } else if xx >= x + w - r { xx - (x + w - r - 1) } else { 0 };
             let dy = if yy < y + r { y + r - yy } else if yy >= y + h - r { yy - (y + h - r - 1) } else { 0 };
             if dx * dx + dy * dy <= r * r {
@@ -364,8 +368,8 @@ fn rrect(x: usize, y: usize, w: usize, h: usize, r: usize, rgb: u32, alpha: u32)
     }
 }
 fn circle(cx: usize, cy: usize, r: usize, rgb: u32) {
-    for yy in cy.saturating_sub(r)..(cy + r).min(H) {
-        for xx in cx.saturating_sub(r)..(cx + r).min(W) {
+    for yy in cy.saturating_sub(r)..(cy + r).min(logical_h()) {
+        for xx in cx.saturating_sub(r)..(cx + r).min(logical_w()) {
             let dx = xx as i32 - cx as i32;
             let dy = yy as i32 - cy as i32;
             if dx * dx + dy * dy <= (r * r) as i32 { pixel(xx, yy, rgb) }
@@ -389,9 +393,9 @@ pub(crate) fn text(x: usize, y: usize, scale: usize, rgb: u32, s: &str) {
 
 fn draw_desktop() {
     // Mesh-ish wallpaper: vertical gradient + two glows.
-    for y in 0..H {
-        for x in 0..W {
-            let t = (y * 255 / H) as u32;
+    for y in 0..logical_h() {
+        for x in 0..logical_w() {
+            let t = (y * 255 / logical_h().max(1)) as u32;
             let mut r = 5 + t * 15 / 255;
             let mut g = 7 + t * 6 / 255;
             let mut b = 15 + t * 33 / 255;
@@ -414,10 +418,10 @@ fn draw_desktop() {
     circle(38, 31, 9, 0xFFFFFF);
     text(34, 27, 1, 0x10121A, "P");
     text(56, 27, 2, 0xFFFFFF, "ParsaOS");
-    rrect(W - 192, 12, 176, 38, 19, 0x10121A, 210);
-    circle(W - 168, 31, 5, 0x4ADE80);
-    text(W - 152, 27, 2, 0xFFFFFF, if FA.load(Ordering::Relaxed) { "FA" } else { "EN" });
-    text(W - 100, 27, 2, 0xB4B4BC, "x86-64");
+    rrect(logical_w() - 192, 12, 176, 38, 19, 0x10121A, 210);
+    circle(logical_w() - 168, 31, 5, 0x4ADE80);
+    text(logical_w() - 152, 27, 2, 0xFFFFFF, if FA.load(Ordering::Relaxed) { "FA" } else { "EN" });
+    text(logical_w() - 100, 27, 2, 0xB4B4BC, "x86-64");
     // Glass terminal window.
     rrect(36, 58, 760, 500, 26, 0x10121A, 222);
     rrect(52, 68, 28, 28, 8, 0x1C1C22, 255);
@@ -427,22 +431,22 @@ fn draw_desktop() {
     circle(36 + 760 - 58, 82, 12, 0xFFD60A);
     rect(48, 106, 736, 440, 0x000000, 96);
     text(64, 122, 2, 0xCCCCCC, "ParsaOS desktop on x86-64 - M20");
-    text(64, 150, 2, 0xCCCCCC, "VBE framebuffer 1280x720 + PS/2 keyboard");
+    text(64, 150, 2, 0xCCCCCC, "VBE/GOP framebuffer + PS/2 keyboard");
     text(64, 178, 2, 0xCCCCCC, "Type something and press Enter.");
     draw_line();
     draw_windows();
     // Floating dock.
-    let dock_x = (W - 452) / 2;
-    rrect(dock_x, H - 88, 452, 72, 24, 0x10121A, 220);
+    let dock_x = (logical_w() - 452) / 2;
+    rrect(dock_x, logical_h() - 88, 452, 72, 24, 0x10121A, 220);
     let tiles = [0x1C1C22u32, 0x0A84FF, 0x8652FF, 0x3A3A42];
     for (i, tile) in tiles.iter().enumerate() {
-        rrect(dock_x + 20 + i * 64, H - 80, 48, 48, 13, *tile, 255);
+        rrect(dock_x + 20 + i * 64, logical_h() - 80, 48, 48, 13, *tile, 255);
     }
-    text(dock_x + 32, H - 66, 2, 0x4ADE80, ">");
-    text(dock_x + 96, H - 66, 2, 0xFFFFFF, "F");
-    text(dock_x + 160, H - 66, 2, 0xFFFFFF, "P");
-    text(dock_x + 224, H - 66, 2, 0xCCCCCC, "S");
-    text(dock_x + 316, H - 66, 2, 0xFFFFFF, "ParsaOS");
+    text(dock_x + 32, logical_h() - 66, 2, 0x4ADE80, ">");
+    text(dock_x + 96, logical_h() - 66, 2, 0xFFFFFF, "F");
+    text(dock_x + 160, logical_h() - 66, 2, 0xFFFFFF, "P");
+    text(dock_x + 224, logical_h() - 66, 2, 0xCCCCCC, "S");
+    text(dock_x + 316, logical_h() - 66, 2, 0xFFFFFF, "ParsaOS");
 }
 
 fn draw_windows() {
@@ -504,15 +508,22 @@ fn clear_fb(fb: &BootFb) {
 
 pub(crate) fn init(boot_fb: Option<BootFb>) {
     if let Some(fb) = boot_fb {
+        let (lw, lh) = if fb.width >= BASE_W && fb.height >= BASE_H {
+            (BASE_W, BASE_H)
+        } else {
+            (fb.width.min(BASE_W), fb.height.min(768))
+        };
+        WIDTH.store(lw, Ordering::Relaxed);
+        HEIGHT.store(lh, Ordering::Relaxed);
         FB.store(fb.addr, Ordering::Relaxed);
         PITCH.store(fb.pitch, Ordering::Relaxed);
-        OFF_X.store((fb.width - W) / 2, Ordering::Relaxed);
-        OFF_Y.store((fb.height - H) / 2, Ordering::Relaxed);
+        OFF_X.store((fb.width - lw) / 2, Ordering::Relaxed);
+        OFF_Y.store((fb.height - lh) / 2, Ordering::Relaxed);
         clear_fb(&fb);
         draw_desktop();
         kprintln!(
-            "[desktop] x86_64 glass desktop ready 1280x720 (multiboot framebuffer {:#x} pitch {}, {}x{}, offset +{},+{}, PS/2 keyboard)",
-            fb.addr, fb.pitch, fb.width, fb.height,
+            "[desktop] x86_64 glass desktop ready {}x{} (multiboot framebuffer {:#x} pitch {}, {}x{}, offset +{},+{}, PS/2 keyboard)",
+            lw, lh, fb.addr, fb.pitch, fb.width, fb.height,
             OFF_X.load(Ordering::Relaxed), OFF_Y.load(Ordering::Relaxed)
         );
         return;
@@ -535,14 +546,16 @@ pub(crate) fn init(boot_fb: Option<BootFb>) {
         kprintln!("  desktop: no Bochs VBE framebuffer, serial only");
         return;
     }
+    WIDTH.store(BASE_W, Ordering::Relaxed);
+    HEIGHT.store(BASE_H, Ordering::Relaxed);
     vbe_write(4, 0);            // disable
-    vbe_write(1, W as u16);     // XRES
-    vbe_write(2, H as u16);     // YRES
+    vbe_write(1, BASE_W as u16);     // XRES
+    vbe_write(2, BASE_H as u16);     // YRES
     vbe_write(3, 32);           // BPP
-    vbe_write(6, W as u16);     // VIRT_WIDTH
+    vbe_write(6, BASE_W as u16);     // VIRT_WIDTH
     vbe_write(4, 0x41);         // enable + LFB
     FB.store(lfb as usize, Ordering::Relaxed);
-    PITCH.store(W * 4, Ordering::Relaxed);
+    PITCH.store(BASE_W * 4, Ordering::Relaxed);
     OFF_X.store(0, Ordering::Relaxed);
     OFF_Y.store(0, Ordering::Relaxed);
     draw_desktop();

@@ -317,12 +317,18 @@ pub struct StateEntry {
     pub existed: bool,
 }
 
-/// Backup path for record `index` while an update is active.
+/// Backup path for record `index` while an update is active (legacy
+/// single-step path, kept for v0.25 disks).
 pub fn backup_path(index: usize) -> String {
     format!("/var/lib/parsa/update/backup/{}", index)
 }
 
-/// Rollback state written when an update is applied.
+/// Backup path for a stacked update step (1-based).
+pub fn backup_path_for(step: usize, index: usize) -> String {
+    format!("/var/lib/parsa/update/backup/{}/{}", step, index)
+}
+
+/// Rollback state written when an update is applied (step 1, no step line).
 pub fn format_state(prev_version: &str, entries: &[StateEntry]) -> String {
     let mut out = format!("{}\nprevious_version={}\n", STATE_MAGIC, prev_version);
     for e in entries {
@@ -335,18 +341,41 @@ pub fn format_state(prev_version: &str, entries: &[StateEntry]) -> String {
     out
 }
 
-pub fn parse_state(text: &str) -> Result<(String, Vec<StateEntry>), &'static str> {
+/// Rollback state for a stacked update step (1-based depth).
+pub fn format_state_step(step: usize, prev_version: &str, entries: &[StateEntry]) -> String {
+    let mut out = format!(
+        "{}\nstep={}\nprevious_version={}\n",
+        STATE_MAGIC, step, prev_version
+    );
+    for e in entries {
+        out.push_str(&format!(
+            "path={} existed={}\n",
+            e.path,
+            if e.existed { 1 } else { 0 }
+        ));
+    }
+    out
+}
+
+pub fn parse_state_step(text: &str) -> Result<(usize, String, Vec<StateEntry>), &'static str> {
     let mut lines = text.lines().map(|l| l.trim_end_matches('\r'));
     if lines.next() != Some(STATE_MAGIC) {
         return Err("bad update state magic");
     }
     let mut prev: Option<String> = None;
+    let mut step: usize = 1;
     let mut entries: Vec<StateEntry> = Vec::new();
     for line in lines {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(v) = line.strip_prefix("previous_version=") {
+        if let Some(v) = line.strip_prefix("step=") {
+            let n = v.trim().parse::<usize>().map_err(|_| "bad step in update state")?;
+            if n == 0 || n > 64 {
+                return Err("step out of range in update state");
+            }
+            step = n;
+        } else if let Some(v) = line.strip_prefix("previous_version=") {
             if v.is_empty() {
                 return Err("empty previous version in state");
             }
@@ -375,6 +404,11 @@ pub fn parse_state(text: &str) -> Result<(String, Vec<StateEntry>), &'static str
         }
     }
     let prev = prev.ok_or("state missing previous_version")?;
+    Ok((step, prev, entries))
+}
+
+pub fn parse_state(text: &str) -> Result<(String, Vec<StateEntry>), &'static str> {
+    let (_, prev, entries) = parse_state_step(text)?;
     Ok((prev, entries))
 }
 
@@ -512,6 +546,14 @@ mod tests {
         assert_eq!(prev, "0.22");
         assert_eq!(parsed, entries);
         assert_eq!(backup_path(3), "/var/lib/parsa/update/backup/3");
+        assert_eq!(backup_path_for(2, 3), "/var/lib/parsa/update/backup/2/3");
+        let stacked = format_state_step(2, "0.23", &entries);
+        let (step, prev2, parsed2) = parse_state_step(&stacked).unwrap();
+        assert_eq!(step, 2);
+        assert_eq!(prev2, "0.23");
+        assert_eq!(parsed2, entries);
+        assert_eq!(parse_state_step(&text).unwrap().0, 1);
+        assert!(parse_state_step("PARSASTATE1\nstep=0\nprevious_version=1\n").is_err());
         assert!(parse_state("BAD\nprevious_version=1\n").is_err());
         assert!(parse_state("PARSASTATE1\nprevious_version=1\npath=/../x existed=1\n").is_err());
         assert!(parse_state("PARSASTATE1\npath=/a existed=1\n").is_err());

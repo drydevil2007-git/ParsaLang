@@ -695,6 +695,118 @@ pub fn http_response_complete(raw: &[u8]) -> bool {
     false
 }
 
+// ---------------------------------------------------------------------
+// DHCPv4 client messages (BOOTP fixed header + RFC 2132 options)
+
+pub const DHCP_MAGIC: [u8; 4] = [99, 130, 83, 99];
+pub const DHCP_DISCOVER: u8 = 1;
+pub const DHCP_OFFER: u8 = 2;
+pub const DHCP_REQUEST: u8 = 3;
+pub const DHCP_ACK: u8 = 5;
+pub const DHCP_NAK: u8 = 6;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DhcpReply {
+    pub msg_type: u8,
+    pub xid: u32,
+    pub yiaddr: [u8; 4],
+    pub subnet: Option<[u8; 4]>,
+    pub router: Option<[u8; 4]>,
+    pub dns: Option<[u8; 4]>,
+    pub server: Option<[u8; 4]>,
+    pub lease: Option<u32>,
+}
+
+fn dhcp_header(xid: u32, mac: [u8; 6], flags: u16) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; 240];
+    out[0] = 1; // BOOTREQUEST
+    out[1] = 1; // Ethernet
+    out[2] = 6; // hlen
+    out[3] = 0; // hops
+    out[4..8].copy_from_slice(&xid.to_be_bytes());
+    out[10..12].copy_from_slice(&flags.to_be_bytes());
+    out[28..34].copy_from_slice(&mac);
+    out[236..240].copy_from_slice(&DHCP_MAGIC);
+    out
+}
+
+pub fn build_dhcp_discover(xid: u32, mac: [u8; 6]) -> Vec<u8> {
+    let mut out = dhcp_header(xid, mac, 0x8000);
+    out.extend_from_slice(&[53, 1, DHCP_DISCOVER]);
+    out.extend_from_slice(&[55, 3, 1, 3, 6]); // subnet, router, dns
+    out.push(255);
+    out
+}
+
+pub fn build_dhcp_request(
+    xid: u32,
+    mac: [u8; 6],
+    offered_ip: [u8; 4],
+    server_ip: [u8; 4],
+) -> Vec<u8> {
+    let mut out = dhcp_header(xid, mac, 0x8000);
+    out.extend_from_slice(&[53, 1, DHCP_REQUEST]);
+    out.extend_from_slice(&[50, 4]);
+    out.extend_from_slice(&offered_ip);
+    out.extend_from_slice(&[54, 4]);
+    out.extend_from_slice(&server_ip);
+    out.extend_from_slice(&[55, 3, 1, 3, 6]);
+    out.push(255);
+    out
+}
+
+pub fn parse_dhcp_reply(msg: &[u8]) -> Option<DhcpReply> {
+    if msg.len() < 240 || msg[0] != 2 || msg[236..240] != DHCP_MAGIC {
+        return None;
+    }
+    let xid = be32(&msg[4..8]);
+    let yiaddr = [msg[16], msg[17], msg[18], msg[19]];
+    let mut reply = DhcpReply {
+        msg_type: 0,
+        xid,
+        yiaddr,
+        subnet: None,
+        router: None,
+        dns: None,
+        server: None,
+        lease: None,
+    };
+    let mut i = 240usize;
+    while i < msg.len() {
+        let code = msg[i];
+        i += 1;
+        if code == 0 {
+            continue;
+        }
+        if code == 255 {
+            break;
+        }
+        if i >= msg.len() {
+            return None;
+        }
+        let len = msg[i] as usize;
+        i += 1;
+        if i + len > msg.len() {
+            return None;
+        }
+        let val = &msg[i..i + len];
+        match code {
+            53 if len == 1 => reply.msg_type = val[0],
+            1 if len == 4 => reply.subnet = Some([val[0], val[1], val[2], val[3]]),
+            3 if len >= 4 => reply.router = Some([val[0], val[1], val[2], val[3]]),
+            6 if len >= 4 => reply.dns = Some([val[0], val[1], val[2], val[3]]),
+            51 if len == 4 => reply.lease = Some(be32(val)),
+            54 if len == 4 => reply.server = Some([val[0], val[1], val[2], val[3]]),
+            _ => {}
+        }
+        i += len;
+    }
+    if reply.msg_type == 0 {
+        return None;
+    }
+    Some(reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,4 +1035,35 @@ mod tests {
         assert_eq!(r404.status, 404);
         assert!(r404.body.is_empty());
     }
+    #[test]
+    fn dhcp_discover_request_and_reply() {
+        let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+        let disc = build_dhcp_discover(0x12345678, mac);
+        assert_eq!(disc.len(), 249);
+        assert_eq!(&disc[236..240], &DHCP_MAGIC);
+        assert_eq!(&disc[4..8], &0x12345678u32.to_be_bytes());
+        assert_eq!(&disc[28..34], &mac);
+        assert_eq!(&disc[240..], &[53, 1, 1, 55, 3, 1, 3, 6, 255]);
+        let req = build_dhcp_request(0x12345678, mac, [10, 0, 2, 15], [10, 0, 2, 2]);
+        assert_eq!(&req[240..246], &[53, 1, 3, 50, 4, 10]);
+        assert!(parse_dhcp_reply(&req).is_none()); // BOOTREQUEST, not reply
+        let mut reply = alloc::vec![0u8; 240];
+        reply[0] = 2;
+        reply[4..8].copy_from_slice(&0x12345678u32.to_be_bytes());
+        reply[16..20].copy_from_slice(&[10, 0, 2, 15]);
+        reply[236..240].copy_from_slice(&DHCP_MAGIC);
+        reply.extend_from_slice(&[53, 1, 2, 1, 4, 255, 255, 255, 0]);
+        reply.extend_from_slice(&[3, 4, 10, 0, 2, 2, 6, 4, 10, 0, 2, 3]);
+        reply.extend_from_slice(&[51, 4, 0, 0, 0x0e, 0x10, 54, 4, 10, 0, 2, 2, 255]);
+        let r = parse_dhcp_reply(&reply).unwrap();
+        assert_eq!(r.msg_type, DHCP_OFFER);
+        assert_eq!(r.xid, 0x12345678);
+        assert_eq!(r.yiaddr, [10, 0, 2, 15]);
+        assert_eq!(r.subnet, Some([255, 255, 255, 0]));
+        assert_eq!(r.router, Some([10, 0, 2, 2]));
+        assert_eq!(r.dns, Some([10, 0, 2, 3]));
+        assert_eq!(r.lease, Some(3600));
+        assert_eq!(r.server, Some([10, 0, 2, 2]));
+    }
+
 }

@@ -1,3 +1,87 @@
+# ParsaLang v0.26.0
+
+Deeper real-application compatibility and the remaining M26–M30 follow-ups
+on top of v0.25.0.
+
+## Highlights
+
+- **M26 Windows profile — DllMain, real DLL loading, registry**:
+  - PE DLL entry points now run with `DLL_PROCESS_ATTACH` (a ring-3
+    trampoline for initial loads and a callback-return path for dynamic
+    loads); `parsa_ui.dll` and `winlib.dll` go through it.
+  - `LoadLibraryA` loads the checked-in real compiled `realwin_dll.dll`
+    (zig cc / mingw-w64 headers, real `DllMain` + two exports) and runs
+    its `DllMain` before returning the base; `realwin.exe` calls its
+    exports via `GetProcAddress` (`real_dll_value` = 0x5A, `real_dll_add`
+    = 5).
+  - Registry APIs: `RegCreateKeyExA`, `RegOpenKeyExA`, `RegSetValueExA`,
+    `RegQueryValueExA`, `RegCloseKey` (ADVAPI32) backed by a per-process
+    in-memory key/value store; `realwin.exe` writes and reads back
+    `HKCU\Software\ParsaOS\Demo`.
+  - Fixed Win32 x64 stack arguments: 32-bit `int`/`DWORD` stack params
+    (`CreateWindowExA/W` x/y/w/h, `TextOutA/W` length, `RegSetValueExA`
+    size) are truncated to 32 bits instead of reading stale high halves
+    from the 8-byte stack slot.
+- **M27 printing and USB dongle**:
+  - PDF output now has an invisible selectable text layer (`3 Tr`,
+    Helvetica, WinAnsi) for Latin lines and titles; the visible page is
+    still the 612x792 RGB image with shaped Persian RTL text.
+  - USB dongle transport on aarch64: the xHCI driver configures bulk
+    endpoints for a USB mass-storage device and reads LBA 0 with a BOT
+    CBW + SCSI `READ(10)` + CSW (after a `TEST UNIT READY`), exposing the
+    signed `PARSADONGLE1` token to the new `dongle usb` shell command.
+    `make test-m27` boots with `qemu-xhci` + `usb-storage` and verifies
+    the USB token license.
+- **M28 network**:
+  - DHCPv4 client (`dhcp` shell command): DISCOVER/OFFER/REQUEST/ACK,
+    dynamic IP/prefix/gateway/DNS/lease applied to the stack, verified in
+    `test-m28` against QEMU user-net (10.0.2.15/24, gateway 10.0.2.2,
+    DNS 10.0.2.3, 86400 s lease).
+  - TCP state moved to a connection table (multiple simultaneous sockets
+    supported; `netstat` shows active connections).
+- **M29 real-hardware follow-up**:
+  - Adaptive x86_64 desktop logical size: 1024x768 fallback when no
+    1280x720+ framebuffer exists (GRUB `gfxmode`/`gfxpayload` include
+    1024x768x32; BIOS stage2 accepts >=1024 wide, >=720 tall and prefers
+    1280x720; kernel accepts 1024x768x32).
+  - xHCI USB root-port hotplug: when no keyboard is present at boot the
+    driver polls every 500 ms and enumerates a keyboard attached later;
+    `test-usb` now boots without a keyboard and hot-attaches `usb-kbd`
+    through QMP before typing.
+- **M30 App Store and updates**:
+  - Stacked signed updates with multi-step rollback: `update apply` can
+    stack steps (per-step backup dirs + `state.<n>` files, up to 16),
+    `update status` reports the stack depth and `update rollback` pops
+    one step at a time. New signed `parsaos-0.24.pupd` fixture; `test-m30`
+    applies 0.23 then 0.24, reboots and rolls back twice (0.24 -> 0.23 ->
+    0.22).
+  - Remote catalog: `store sync <http://catalog-url>` fetches and
+    validates a catalog into `/etc/store/catalog-remote.tsv`; entries may
+    use `http://` package URLs, and `store install` downloads the `.deb`
+    into the local cache and installs it. New `hello-remote.deb` fixture
+    served by `test-m28` (`store sync`, `store install hello-remote`,
+    then runs the installed ELF).
+
+## Honest limits
+
+- Windows: still no TLS directory/real TEB GS-based TLS, no `DllMain`
+  detach, no registry persistence to disk, no multiple concurrent PE
+  processes, and no real disk/registry hive I/O.
+- Linux: still no fork/exec/wait4, signals or sockets.
+- M27: physical printer driver is still absent (PDF is the print output);
+  the USB dongle token is read from raw LBA 0 of a USB mass-storage
+  device (not a custom HID/smartcard dongle protocol) and only on
+  aarch64.
+- M28: no HTTPS/TLS, no JavaScript, no CSS layout (only the HTML subset);
+  the HTTP client still uses one connection at a time even though the TCP
+  table supports multiple.
+- M29: physical boot is still unverified (needs the user's PC); no USB
+  hub support; no AHCI/NVMe; hotplug covers root-port keyboards only.
+- M30: remote catalog sync is HTTP-only and does not download transitive
+  dependencies automatically; rollback is bounded to 16 stacked updates.
+
+---
+
 # ParsaLang v0.25.0
 
 Real-hardware preparation and real-application compatibility on top of

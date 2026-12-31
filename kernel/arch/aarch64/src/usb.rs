@@ -22,6 +22,7 @@ use crate::{cache_clean, cache_clean_invalidate, frame_alloc, kprintln, uart_pri
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Write;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,9 @@ fn r8(a: usize) -> u8 {
 }
 fn r32(a: usize) -> u32 {
     unsafe { read_volatile(a as *const u32) }
+}
+fn w8(a: usize, v: u8) {
+    unsafe { write_volatile(a as *mut u8, v) }
 }
 fn w32(a: usize, v: u32) {
     unsafe { write_volatile(a as *mut u32, v) }
@@ -137,14 +141,20 @@ struct Xhci {
     ep1_ring: usize,
     ep1_enq: usize,
     ep1_cycle: u32,
+    ep2_ring: usize,
+    ep2_enq: usize,
+    ep2_cycle: u32,
     report_buf: usize,
     slot: u32,
     port: u32,
     speed: u32,
     ep1_dci: u32,
+    ep_out_dci: u32,
     ep_addr: u8,
     ep_mps: u16,
     ep_interval: u8,
+    mode: u8,
+    dongle: Vec<u8>,
     prev_keys: [u8; 6],
     shift: bool,
     caps: bool,
@@ -180,14 +190,20 @@ impl Xhci {
             ep1_ring: 0,
             ep1_enq: 0,
             ep1_cycle: 1,
+            ep2_ring: 0,
+            ep2_enq: 0,
+            ep2_cycle: 1,
             report_buf: 0,
             slot: 0,
             port: 0,
             speed: 0,
             ep1_dci: 0,
+            ep_out_dci: 0,
             ep_addr: 0,
             ep_mps: 0,
             ep_interval: 0,
+            mode: 0,
+            dongle: Vec::new(),
             prev_keys: [0; 6],
             shift: false,
             caps: false,
@@ -430,6 +446,163 @@ impl Xhci {
         Ok(())
     }
 
+    fn configure_bulk_endpoints(
+        &mut self,
+        ep_in: (u8, u16),
+        ep_out: (u8, u16),
+    ) -> Result<(), &'static str> {
+        let dci_in = ((ep_in.0 & 0x0F) as u32) * 2 + 1;
+        let dci_out = ((ep_out.0 & 0x0F) as u32) * 2;
+        self.ep1_dci = dci_in;
+        self.ep_out_dci = dci_out;
+        let max_dci = dci_in.max(dci_out);
+        unsafe { core::ptr::write_bytes(self.input_ctx as *mut u8, 0, PAGE_SIZE) };
+        w32(self.input_ctx, 0);
+        w32(
+            self.input_ctx + 4,
+            (1 << 0) | (1 << dci_in) | (1 << dci_out),
+        );
+        let slot_ctx = self.input_ctx + self.ctx_size;
+        w32(slot_ctx, (self.speed << 20) | (max_dci << 27));
+        w32(slot_ctx + 4, self.port << 16);
+        let in_ctx = self.input_ctx + self.ctx_size * (1 + dci_in as usize);
+        w32(in_ctx, 1);
+        w32(
+            in_ctx + 4,
+            (3 << 1) | (6 << 3) | ((ep_in.1 as u32) << 16),
+        );
+        w64(in_ctx + 8, (self.ep1_ring as u64) | 1);
+        w32(in_ctx + 16, ep_in.1 as u32);
+        let out_ctx = self.input_ctx + self.ctx_size * (1 + dci_out as usize);
+        w32(out_ctx, 1);
+        w32(
+            out_ctx + 4,
+            (3 << 1) | (2 << 3) | ((ep_out.1 as u32) << 16),
+        );
+        w64(out_ctx + 8, (self.ep2_ring as u64) | 1);
+        w32(out_ctx + 16, ep_out.1 as u32);
+        cache_clean(self.input_ctx, PAGE_SIZE);
+        barrier();
+        let ctx = self.input_ctx;
+        self.ring_cmd(12, ctx as u32, (ctx >> 32) as u32, 0, self.slot);
+        let ev = self.wait_event(33, 1000)?;
+        if (ev[2] >> 24) != 1 {
+            return Err("Configure Bulk Endpoints failed");
+        }
+        Ok(())
+    }
+
+    fn bulk_transfer(
+        &mut self,
+        dci: u32,
+        buf: usize,
+        len: usize,
+        data_in: bool,
+        ep1: bool,
+    ) -> Result<usize, &'static str> {
+        let (ring, mut enq, mut cycle) = if ep1 {
+            (self.ep1_ring, self.ep1_enq, self.ep1_cycle)
+        } else {
+            (self.ep2_ring, self.ep2_enq, self.ep2_cycle)
+        };
+        let addr = ring + enq * 16;
+        w32(addr, buf as u32);
+        w32(addr + 4, (buf >> 32) as u32);
+        w32(addr + 8, len as u32);
+        let flags = (1 << 10) | (1 << 5) | if data_in { 1 << 16 } else { 0 };
+        w32(addr + 12, cycle | flags);
+        enq += 1;
+        if enq >= 256 {
+            enq = 0;
+            cycle ^= 1;
+        }
+        if ep1 {
+            self.ep1_enq = enq;
+            self.ep1_cycle = cycle;
+        } else {
+            self.ep2_enq = enq;
+            self.ep2_cycle = cycle;
+        }
+        cache_clean(ring, PAGE_SIZE);
+        barrier();
+        w32(self.db + (self.slot as usize) * 4, dci);
+        let deadline = now_ms() + 1500;
+        loop {
+            while let Some(ev) = self.poll_event() {
+                let dtype = (ev[3] >> 10) & 0x3F;
+                if dtype != 32 {
+                    continue;
+                }
+                let slot = ev[3] >> 24;
+                let ep = (ev[3] >> 16) & 0x1F;
+                if slot != self.slot || ep != dci {
+                    continue;
+                }
+                let code = ev[2] >> 24;
+                if code != 1 && code != 13 {
+                    return Err("bulk transfer failed");
+                }
+                let residual = (ev[2] & 0xFFFFFF) as usize;
+                return Ok(len.saturating_sub(residual));
+            }
+            if now_ms() >= deadline {
+                return Err("bulk transfer timeout");
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    fn read_dongle_token(&mut self) -> Result<(), &'static str> {
+        let cbw = self.ctrl_buf;
+        let data = self.ctrl_buf + 64;
+        let csw = self.ctrl_buf + 1024;
+        unsafe { core::ptr::write_bytes(self.ctrl_buf as *mut u8, 0, PAGE_SIZE) };
+        // TEST UNIT READY first (some devices report UNIT ATTENTION on
+        // the first command after reset).
+        w32(cbw, 0x4342_5355);
+        w32(cbw + 4, 0x5041_5252);
+        w8(cbw + 14, 6);
+        w8(cbw + 15, 0x00);
+        cache_clean(self.ctrl_buf, PAGE_SIZE);
+        barrier();
+        self.bulk_transfer(self.ep_out_dci, cbw, 31, false, false)?;
+        self.bulk_transfer(self.ep1_dci, csw, 13, true, true)?;
+        cache_clean_invalidate(self.ctrl_buf, PAGE_SIZE);
+        unsafe { core::ptr::write_bytes(self.ctrl_buf as *mut u8, 0, PAGE_SIZE) };
+        w32(cbw, 0x4342_5355); // "USBC"
+        w32(cbw + 4, 0x5041_5253); // tag
+        w32(cbw + 8, 512); // dCBWDataTransferLength
+        w8(cbw + 12, 0x80); // IN
+        w8(cbw + 13, 0); // LUN
+        w8(cbw + 14, 10); // CB length
+        w8(cbw + 15, 0x28); // READ(10)
+        w8(cbw + 16, 0);
+        w8(cbw + 17, 0);
+        w8(cbw + 18, 0);
+        w8(cbw + 19, 0); // LBA 0
+        w8(cbw + 20, 0);
+        w8(cbw + 21, 0);
+        w8(cbw + 22, 0);
+        w8(cbw + 23, 1); // one 512-byte block
+        w8(cbw + 24, 0);
+        cache_clean(self.ctrl_buf, PAGE_SIZE);
+        barrier();
+        let _ = self.bulk_transfer(self.ep_out_dci, cbw, 31, false, false)?;
+        let n = self.bulk_transfer(self.ep1_dci, data, 512, true, true)?;
+        let _ = self.bulk_transfer(self.ep1_dci, csw, 13, true, true)?;
+        cache_clean_invalidate(self.ctrl_buf, PAGE_SIZE);
+        if r32(csw) != 0x5342_5355 {
+            return Err("bad BOT CSW signature");
+        }
+        if r8(csw + 12) != 0 {
+            return Err("SCSI READ(10) failed");
+        }
+        let slice = unsafe { core::slice::from_raw_parts(data as *const u8, n.min(512)) };
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        self.dongle = slice[..end].to_vec();
+        Ok(())
+    }
+
     fn post_report_trb(&mut self) {
         let idx = self.ep1_enq;
         let addr = self.ep1_ring + idx * 16;
@@ -528,6 +701,7 @@ impl Xhci {
         let Some(ctrl_buf) = self.alloc_page() else { return false };
         let Some(ep0_ring) = self.alloc_page() else { return false };
         let Some(ep1_ring) = self.alloc_page() else { return false };
+        let Some(ep2_ring) = self.alloc_page() else { return false };
         let Some(report_buf) = self.alloc_page() else { return false };
         let Some(dev_ctx) = self.alloc_page() else { return false };
         self.dcbaa = dcbaa;
@@ -539,6 +713,7 @@ impl Xhci {
         self.ctrl_buf = ctrl_buf;
         self.ep0_ring = ep0_ring;
         self.ep1_ring = ep1_ring;
+        self.ep2_ring = ep2_ring;
         self.report_buf = report_buf;
         w32(op + 0x08, 1); // PAGESIZE = 4 KiB
         w64(op + 0x30, dcbaa as u64); // DCBAAP
@@ -650,6 +825,8 @@ impl Xhci {
         let mut iface_sub = 0u8;
         let mut iface_proto = 0u8;
         let mut ep_in: Option<(u8, u16, u8)> = None;
+        let mut ep_bulk_in: Option<(u8, u16)> = None;
+        let mut ep_bulk_out: Option<(u8, u16)> = None;
         let mut i = 0usize;
         while i + 2 <= total_len {
             let blen = cfg[i] as usize;
@@ -671,6 +848,13 @@ impl Xhci {
                     if addr & 0x80 != 0 && attr & 0x03 == 3 && ep_in.is_none() {
                         ep_in = Some((addr, mps, interval));
                     }
+                    if attr & 0x03 == 2 {
+                        if addr & 0x80 != 0 && ep_bulk_in.is_none() {
+                            ep_bulk_in = Some((addr, mps));
+                        } else if addr & 0x80 == 0 && ep_bulk_out.is_none() {
+                            ep_bulk_out = Some((addr, mps));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -681,6 +865,36 @@ impl Xhci {
             "  usb: interface class {} subclass {} protocol {} (HID boot keyboard = 3/1/1)",
             iface_class, iface_sub, iface_proto
         );
+        if iface_class == 8 && iface_sub == 6 && iface_proto == 0x50 {
+            let (Some(bin), Some(bout)) = (ep_bulk_in, ep_bulk_out) else {
+                let _ = writeln!(uart, "  usb: mass-storage device without bulk endpoints");
+                return false;
+            };
+            if let Err(e) = self.set_configuration(cfg_value) {
+                let _ = writeln!(uart, "  usb: SET_CONFIGURATION({}): {}", cfg_value, e);
+                return false;
+            }
+            if let Err(e) = self.configure_bulk_endpoints(bin, bout) {
+                let _ = writeln!(uart, "  usb: {}", e);
+                return false;
+            }
+            match self.read_dongle_token() {
+                Ok(()) => {
+                    self.mode = 2;
+                    self.ready = true;
+                    let _ = writeln!(
+                        uart,
+                        "  usb: dongle token ready ({} bytes from USB mass-storage LBA 0)",
+                        self.dongle.len()
+                    );
+                    return true;
+                }
+                Err(e) => {
+                    let _ = writeln!(uart, "  usb: dongle token read failed: {}", e);
+                    return false;
+                }
+            }
+        }
         let Some((ep_addr, ep_mps, ep_interval)) = ep_in else {
             let _ = writeln!(uart, "  usb: no interrupt-IN endpoint in configuration");
             return false;
@@ -703,6 +917,7 @@ impl Xhci {
         for _ in 0..4 {
             self.post_report_trb();
         }
+        self.mode = 1;
         self.ready = true;
         let _ = writeln!(
             uart,
@@ -739,7 +954,7 @@ impl Xhci {
     }
 
     fn poll(&mut self) {
-        if !self.ready {
+        if !self.ready || self.mode != 1 {
             return;
         }
         for _ in 0..8 {
@@ -795,10 +1010,25 @@ pub(crate) fn poll() {
     dev().poll();
 }
 
+pub(crate) fn dongle_token() -> Option<String> {
+    let x = dev();
+    if x.mode != 2 || x.dongle.is_empty() {
+        return None;
+    }
+    let end = x.dongle.iter().position(|&b| b == 0).unwrap_or(x.dongle.len());
+    String::from_utf8(x.dongle[..end].to_vec()).ok()
+}
+
 pub(crate) fn summary() -> String {
     let x = dev();
     if !x.ready {
         return String::from("no USB keyboard (xHCI not ready)");
+    }
+    if x.mode == 2 {
+        return format!(
+            "xHCI at {:#x}: slot {}, port {}, speed {}, USB dongle token ({} bytes)",
+            x.base, x.slot, x.port, x.speed, x.dongle.len()
+        );
     }
     format!(
         "xHCI at {:#x}: slot {}, port {}, speed {}, HID keyboard EP{:#04x} IN mps {}, {} reports, {} keys",

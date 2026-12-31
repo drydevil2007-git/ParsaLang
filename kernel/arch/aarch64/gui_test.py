@@ -188,7 +188,7 @@ def main():
     checks = [
         "mouse: virtio-tablet 'QEMU Virtio Tablet' at",
         "keyboard: virtio-input 'QEMU Virtio Keyboard' at",
-        "ramfs: 34 files seeded",
+        "ramfs: 35 files seeded",
         "gui: terminal window id=1 620x470, viewer id=2 550x420",
         "[mouse] move (900, 120)",
         "[mouse] click at (900, 120)",

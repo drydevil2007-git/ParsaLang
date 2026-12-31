@@ -266,6 +266,8 @@ struct Xhci {
     caps: bool,
     keys_pressed: u32,
     reports: u32,
+    controller_ok: bool,
+    last_scan: u64,
 }
 
 impl Xhci {
@@ -309,6 +311,8 @@ impl Xhci {
             caps: false,
             keys_pressed: 0,
             reports: 0,
+            controller_ok: false,
+            last_scan: 0,
         }
     }
 
@@ -576,6 +580,7 @@ impl Xhci {
 
     fn controller_setup(&mut self, base: usize) -> bool {
         self.ready = false;
+        self.controller_ok = false;
         self.cmd_enq = 0;
         self.cmd_cycle = 1;
         self.evt_deq = 0;
@@ -660,6 +665,7 @@ impl Xhci {
             kprintln!("[usb] controller did not start");
             return false;
         }
+        self.controller_ok = true;
         kprintln!("[usb] xHCI running (polled, interrupts off)");
         true
     }
@@ -752,12 +758,9 @@ impl Xhci {
         Ok(())
     }
 
-    fn init(&mut self) -> bool {
-        let Some(base) = find_xhci() else {
-            kprintln!("[usb] no xHCI controller on PCI bus (run QEMU with -device qemu-xhci -device usb-kbd)");
-            return false;
-        };
-        if !self.controller_setup(base) {
+    fn scan_ports(&mut self) -> bool {
+        let base = self.base;
+        if base == 0 || !self.controller_setup(base) {
             return false;
         }
         let max_ports = self.max_ports;
@@ -785,7 +788,23 @@ impl Xhci {
                 }
             }
         }
-        kprintln!("[usb] no HID boot keyboard found on any port");
+        let _ = self.controller_setup(base);
+        false
+    }
+
+    fn init(&mut self) -> bool {
+        let Some(base) = find_xhci() else {
+            kprintln!("[usb] no xHCI controller on PCI bus (run QEMU with -device qemu-xhci -device usb-kbd)");
+            return false;
+        };
+        self.base = base;
+        if !self.controller_setup(base) {
+            return false;
+        }
+        if self.scan_ports() {
+            return true;
+        }
+        kprintln!("[usb] no HID boot keyboard found on any port (hotplug polling enabled)");
         false
     }
 
@@ -838,7 +857,24 @@ impl Xhci {
     }
 
     fn poll(&mut self) {
+        if !self.controller_ok {
+            return;
+        }
         if !self.ready {
+            let now = now_ms();
+            if now.saturating_sub(self.last_scan) >= 500 {
+                self.last_scan = now;
+                if self.scan_ports() {
+                    kprintln!("[usb] hotplug: keyboard attached and ready");
+                }
+            }
+            return;
+        }
+        let port_reg = self.op + 0x400 + ((self.port.saturating_sub(1)) as usize) * 0x10;
+        if r32(port_reg) & 1 == 0 {
+            self.ready = false;
+            self.last_scan = now_ms();
+            kprintln!("[usb] keyboard disconnected (hotplug polling enabled)");
             return;
         }
         for _ in 0..8 {
@@ -882,9 +918,7 @@ pub(crate) fn init() -> bool {
 
 pub(crate) fn poll() {
     let x = dev();
-    if x.ready {
-        x.poll();
-    }
+    x.poll();
 }
 
 pub(crate) fn ready() -> bool {

@@ -53,9 +53,10 @@ pub fn parse_catalog(text: &str) -> Result<Vec<Entry>, String> {
             return Err(format!("catalog line {}: invalid app name {:?}", idx + 1, name));
         }
         let package = cols[4].trim();
-        if !package.starts_with('/') || package.len() < 2 {
+        let remote = package.starts_with("http://");
+        if (!package.starts_with('/') || package.len() < 2) && !remote {
             return Err(format!(
-                "catalog line {}: package path must be absolute",
+                "catalog line {}: package path must be absolute or an http:// URL",
                 idx + 1
             ));
         }
@@ -151,6 +152,9 @@ mod tests {
         let dup = "ok\tt\t1\tC\t/x.deb\td\nok\tt\t1\tC\t/y.deb\td\n";
         assert!(parse_catalog(dup).is_err());
         let one = parse_catalog("ok\tTitle\t2.0\tTools\t/var/x.deb\tDoes things\n").unwrap();
+        let remote = parse_catalog("rem\tRemote\t1.0\tDemos\thttp://10.0.2.2:18080/hello-remote.deb\tRemote app\n").unwrap();
+        assert_eq!(remote[0].package, "http://10.0.2.2:18080/hello-remote.deb");
+        assert!(parse_catalog("rem\tRemote\t1.0\tDemos\thttps://x/y.deb\tRemote\n").is_err());
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].title, "Title");
         assert_eq!(one[0].description, "Does things");

@@ -10,7 +10,7 @@
 use crate::font_fa;
 use crate::rtl;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -24,7 +24,31 @@ pub struct PrintStats {
     pub pages: usize,
     pub lines: usize,
     pub persian_lines: usize,
+    pub text_lines: usize,
     pub bytes: usize,
+}
+
+/// Escape a Latin line for a PDF literal string; non-ASCII lines are
+/// skipped (Persian pages stay raster images, Latin pages also get an
+/// invisible selectable text layer).
+fn pdf_latin_text(line: &str) -> String {
+    if !line.is_ascii() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in line.chars() {
+        match ch {
+            '\t' => out.push(' '),
+            ' '..='~' => {
+                if ch == '(' || ch == ')' || ch == '\\' {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+            _ => {}
+        }
+    }
+    out.trim_end().to_string()
 }
 
 fn scale23(v: i32) -> i32 {
@@ -137,6 +161,7 @@ pub fn render_pdf(text: &str, title: &str) -> (Vec<u8>, PrintStats) {
     let lines: Vec<&str> = text.lines().collect();
     let pages_count = ((lines.len() + LINES_PER_PAGE - 1) / LINES_PER_PAGE).max(1);
     let persian_lines = lines.iter().filter(|l| rtl::has(l)).count();
+    let text_lines = lines.iter().filter(|l| !pdf_latin_text(l).is_empty()).count();
     let mut canvases: Vec<Canvas> = Vec::new();
     let ink = [24u8, 26u8, 34u8];
     let muted = [110u8, 112u8, 122u8];
@@ -174,11 +199,42 @@ pub fn render_pdf(text: &str, title: &str) -> (Vec<u8>, PrintStats) {
     );
     for (i, c) in canvases.iter().enumerate() {
         let page_body = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 {} 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> /Contents {} 0 R >>",
             PAGE_W, PAGE_H, image_id(i), content_id(i)
         );
         write_obj(&mut out, &mut offsets, page_id(i), page_body.as_bytes());
-        let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", PAGE_W, PAGE_H);
+        let mut content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", PAGE_W, PAGE_H);
+        let title_txt = pdf_latin_text(title);
+        if !title_txt.is_empty() {
+            content.push_str(&format!(
+                "BT /F1 12 Tf 3 Tr 1 0 0 1 {} {} Tm ({}) Tj ET\n",
+                MARGIN,
+                PAGE_H as i32 - 62,
+                title_txt
+            ));
+        }
+        let start = i * LINES_PER_PAGE;
+        let end = (start + LINES_PER_PAGE).min(lines.len());
+        for (li, line) in lines[start..end].iter().enumerate() {
+            let t = pdf_latin_text(line);
+            if t.is_empty() {
+                continue;
+            }
+            let baseline = 104 + li * LINE_H;
+            content.push_str(&format!(
+                "BT /F1 12 Tf 3 Tr 1 0 0 1 {} {} Tm ({}) Tj ET\n",
+                MARGIN,
+                PAGE_H as i32 - baseline as i32,
+                t
+            ));
+        }
+        let footer_txt = format!("ParsaOS print - page {} of {}", i + 1, pages_count);
+        content.push_str(&format!(
+            "BT /F1 10 Tf 3 Tr 1 0 0 1 {} {} Tm ({}) Tj ET\n",
+            MARGIN,
+            PAGE_H as i32 - (PAGE_H as i32 - 32),
+            footer_txt
+        ));
         let mut cbody = Vec::new();
         cbody.extend_from_slice(
             format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(),
@@ -219,6 +275,7 @@ pub fn render_pdf(text: &str, title: &str) -> (Vec<u8>, PrintStats) {
             pages: pages_count,
             lines: lines.len(),
             persian_lines,
+            text_lines,
             bytes,
         },
     )
@@ -235,6 +292,7 @@ mod tests {
         assert_eq!(st.pages, 1);
         assert_eq!(st.lines, 3);
         assert_eq!(st.persian_lines, 1);
+        assert_eq!(st.text_lines, 2);
         assert_eq!(st.bytes, pdf.len());
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
         assert!(pdf.ends_with(b"%%EOF\n"));
@@ -242,6 +300,11 @@ mod tests {
         assert!(s.contains("/Type /Catalog"));
         assert!(s.contains("/Subtype /Image"));
         assert!(s.contains("/Width 612 /Height 792"));
+        let full = String::from_utf8_lossy(&pdf);
+        assert!(full.contains("/BaseFont /Helvetica"));
+        assert!(full.contains("3 Tr"));
+        assert!(full.contains("(Hello print) Tj"));
+        assert!(full.contains("(line 3) Tj"));
         let tail = String::from_utf8_lossy(&pdf[pdf.len() - 400..]);
         assert!(tail.contains("startxref"));
         assert!(tail.contains("/Root 1 0 R"));

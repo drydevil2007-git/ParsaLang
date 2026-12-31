@@ -166,6 +166,10 @@ def build_deb_xz():
 def build_deb_zst():
     return build_deb_variant("hello-parsa-zst", "zst", tar_zst, "M24")
 
+def build_deb_remote():
+    return build_deb_variant("hello-remote", "gz", tar_gz, "M30 remote catalog download")
+
+
 def build_runtime_deb():
     control = ("Package: parsa-runtime\nVersion: 1.0\nArchitecture: all\n"
                "Maintainer: ParsaOS <parsaos@example.invalid>\n"
@@ -222,7 +226,8 @@ def main():
                        ("hello-tar.tar.gz", build_tarball()),
                        ("hello-tar.tar.xz", build_tarball_xz()),
                        ("hello-tar.tar.zst", build_tarball_zstd()),
-                       ("parsa-runtime_1.0_all.deb", build_runtime_deb())]:
+                       ("parsa-runtime_1.0_all.deb", build_runtime_deb()),
+                       ("hello-remote.deb", build_deb_remote())]:
         path = os.path.join(OUT, name)
         with open(path, "wb") as f:
             f.write(data)

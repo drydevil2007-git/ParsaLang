@@ -46,15 +46,17 @@ Next steps:
 
 - **x86_64 physical PCs**: boot the USB image on the ASUS PRIME H610M-K D4
   and at least one other machine (Intel + AMD GPUs, legacy BIOS and
-  UEFI); record results in `docs/HARDWARE.md`; add a 1024x768 layout
-  fallback if firmware only offers 1024x768x32.
+  UEFI); record results in `docs/HARDWARE.md`. The 1024x768x32 fallback
+  is implemented (GRUB/BIOS stage2/kernel adaptive desktop).
 - **aarch64 physical boards**: add UEFI/ACPI discovery (read MCFG/ECAM and
   device paths instead of the hard-coded QEMU virt ECAM window), test on a
   Raspberry Pi 4 or an ARM server with EDK2 UEFI, add an Intel HDA driver
   for ARM boards alongside virtio-snd, and handle USB hotplug/ports
   behind hubs.
 - **Audio/USB depth**: audio capture/volume controls, HDA interrupt-driven
-  streams, xHCI event interrupts, USB hotplug/hubs/mice/mass storage.
+  streams, xHCI event interrupts, USB hubs/mice, x86_64 mass storage (the
+  aarch64 driver reads a raw-sector USB mass-storage dongle token); xHCI
+  root-port keyboard hotplug polling is implemented on x86_64.
 - **Storage**: AHCI/NVMe disk support and a hardware test matrix in
   `docs/HARDWARE.md` once results exist.
 
@@ -71,7 +73,11 @@ stdio, malloc, file I/O, unlink); Windows profile loads PE32+ EXEs/DLLs
 with ordinal imports, forwarded exports, real `WndProc` dispatch, ANSI/GDI
 window calls and heap/file/command-line APIs, and runs a real compiled
 Win32 PE (`realwin.exe`, zig cc/mingw-w64, 22 imports, message loop,
-WndProc, TextOutA, exits 7) with SSE/SSE2 enabled for ring-3 code.
+WndProc, TextOutA, exits 7) with SSE/SSE2 enabled for ring-3 code. v0.26
+adds DLL `DllMain` (`DLL_PROCESS_ATTACH`) execution, dynamic loading of the
+real compiled `realwin_dll.dll` via `LoadLibraryA`/`GetProcAddress`, and
+in-memory registry APIs (`RegCreateKeyExA`/`RegOpenKeyExA`/`RegSetValueExA`/
+`RegQueryValueExA`/`RegCloseKey`).
 
 Next steps:
 
@@ -80,10 +86,10 @@ Next steps:
   tinycc, simple CLI tools) in CI.
 - **Dynamic linking**: symbol versions, lazy binding/`dlopen`, TLS surplus,
   `DT_TEXTREL` handling.
-- **Windows**: TLS, `DllMain`, real disk-backed file I/O, more
-  `kernel32`/`user32`/`gdi32` calls (registry stubs, timers, common
-  controls, GDI drawing), multiple concurrent apps, and test real small
-  Win32 EXEs.
+- **Windows**: TEB/GS TLS and TLS callbacks, `DllMain` detach, disk-backed
+  registry/file I/O, more `kernel32`/`user32`/`gdi32` calls (timers, common
+  controls, GDI drawing), multiple concurrent apps, and real small Win32
+  EXEs with UCRT/msvcrt.
 - **Packaging**: dependency upgrades (`install` over an older version),
   reverse-dependency-aware removal, richer package formats.
 

@@ -305,6 +305,10 @@ version=0.22
             include_bytes!("../../../../apps/updates/parsaos-0.23.pupd"),
         );
         self.put(
+            "/var/cache/parsa/updates/parsaos-0.24.pupd",
+            include_bytes!("../../../../apps/updates/parsaos-0.24.pupd"),
+        );
+        self.put(
             "/var/cache/parsa/updates/parsaos-0.24-tampered.pupd",
             include_bytes!("../../../../apps/updates/parsaos-0.24-tampered.pupd"),
         );

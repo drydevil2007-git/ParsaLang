@@ -24,6 +24,7 @@ static PARSA_UI_DLL: &[u8] = include_bytes!("../../../../apps/hello-windows/pars
 static WINLIB_DLL: &[u8] = include_bytes!("../../../../apps/hello-windows/winlib.dll");
 static WINAPP_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/winapp.exe");
 static REALWIN_EXE: &[u8] = include_bytes!("../../../../apps/hello-windows/realwin.exe");
+static REALWIN_DLL: &[u8] = include_bytes!("../../../../apps/hello-windows/realwin_dll.dll");
 const SYS_WRITE_CONSOLE_A: u32 = 0;
 const SYS_GET_STD_HANDLE: u32 = 1;
 const SYS_EXIT_PROCESS: u32 = 2;
@@ -76,7 +77,43 @@ const SYS_TEXT_OUT_A: u32 = 48;
 const SYS_GET_DC: u32 = 49;
 const SYS_RELEASE_DC: u32 = 50;
 const SYS_TRANSLATE_MESSAGE: u32 = 51;
-const SYS_COUNT: u32 = 52;
+const SYS_DLLMAIN_RETURN: u32 = 52;
+const SYS_REG_CREATE_KEY_EX_A: u32 = 53;
+const SYS_REG_OPEN_KEY_EX_A: u32 = 54;
+const SYS_REG_SET_VALUE_EX_A: u32 = 55;
+const SYS_REG_QUERY_VALUE_EX_A: u32 = 56;
+const SYS_REG_CLOSE_KEY: u32 = 57;
+const SYS_COUNT: u32 = 58;
+const MAX_REG_KEYS: usize = 8;
+const MAX_REG_VALUES: usize = 16;
+const REG_NAME_CAP: usize = 32;
+const REG_DATA_CAP: usize = 96;
+const REG_KEY_CAP: usize = 64;
+#[derive(Clone, Copy)]
+struct RegValue {
+    used: bool,
+    key: u8,
+    name: [u8; REG_NAME_CAP],
+    name_len: usize,
+    typ: u32,
+    data: [u8; REG_DATA_CAP],
+    len: usize,
+}
+impl RegValue {
+    const EMPTY: RegValue = RegValue {
+        used: false,
+        key: 0,
+        name: [0; REG_NAME_CAP],
+        name_len: 0,
+        typ: 0,
+        data: [0; REG_DATA_CAP],
+        len: 0,
+    };
+}
+static mut REG_VALUES: [RegValue; MAX_REG_VALUES] = [RegValue::EMPTY; MAX_REG_VALUES];
+static mut REG_KEY_PATHS: [[u8; REG_KEY_CAP]; MAX_REG_KEYS] = [[0; REG_KEY_CAP]; MAX_REG_KEYS];
+static mut REG_KEY_PATH_LENS: [usize; MAX_REG_KEYS] = [0; MAX_REG_KEYS];
+static mut REG_KEY_COUNT: usize = 0;
 static mut CURRENT_HWND: u64 = 1;
 static mut LAST_ERROR: u32 = 0;
 static mut PROCESS_NAME: [u8; 32] = [0; 32];
@@ -124,6 +161,7 @@ struct LoadedDll {
     name: [u8; 32],
     name_len: usize,
     base: u64,
+    entry: u64,
     exports: [[u8; 40]; MAX_EXPORTS],
     export_lens: [usize; MAX_EXPORTS],
     export_vas: [u64; MAX_EXPORTS],
@@ -138,6 +176,7 @@ impl LoadedDll {
             name: [0; 32],
             name_len: 0,
             base: 0,
+            entry: 0,
             exports: [[0; 40]; MAX_EXPORTS],
             export_lens: [0; MAX_EXPORTS],
             export_vas: [0; MAX_EXPORTS],
@@ -406,6 +445,21 @@ fn builtin_lookup(dll: &str, func: &str) -> Option<u32> {
             "GetCurrentThreadId" => Some(SYS_GET_CURRENT_THREAD_ID),
             "lstrlenA" => Some(SYS_LSTRLEN_A),
             "GetModuleFileNameA" => Some(SYS_GET_MODULE_FILE_NAME_A),
+            "RegCreateKeyExA" => Some(SYS_REG_CREATE_KEY_EX_A),
+            "RegOpenKeyExA" => Some(SYS_REG_OPEN_KEY_EX_A),
+            "RegSetValueExA" => Some(SYS_REG_SET_VALUE_EX_A),
+            "RegQueryValueExA" => Some(SYS_REG_QUERY_VALUE_EX_A),
+            "RegCloseKey" => Some(SYS_REG_CLOSE_KEY),
+            _ => None,
+        };
+    }
+    if name.eq_ignore_ascii_case("advapi32") {
+        return match func {
+            "RegCreateKeyExA" => Some(SYS_REG_CREATE_KEY_EX_A),
+            "RegOpenKeyExA" => Some(SYS_REG_OPEN_KEY_EX_A),
+            "RegSetValueExA" => Some(SYS_REG_SET_VALUE_EX_A),
+            "RegQueryValueExA" => Some(SYS_REG_QUERY_VALUE_EX_A),
+            "RegCloseKey" => Some(SYS_REG_CLOSE_KEY),
             _ => None,
         };
     }
@@ -648,6 +702,11 @@ fn load_dll(bytes: &[u8], load_name: &str, load_base: u64) -> Result<(), &'stati
         entry.name[..n].copy_from_slice(&load_name.as_bytes()[..n]);
         entry.name_len = n;
         entry.base = load_base;
+        entry.entry = if hdr.entry_rva != 0 && hdr.entry_rva < hdr.size_of_image {
+            load_base + hdr.entry_rva as u64
+        } else {
+            0
+        };
         let mut count = 0usize;
         for i in 0..nnames {
             if count >= MAX_EXPORTS {
@@ -702,6 +761,66 @@ fn load_dll(bytes: &[u8], load_name: &str, load_base: u64) -> Result<(), &'stati
     );
     Ok(())
 }
+fn find_dll_slot(name: &str) -> Option<usize> {
+    unsafe {
+        for i in 0..DLL_COUNT {
+            if let Ok(n) = core::str::from_utf8(&DLLS[i].name[..DLLS[i].name_len]) {
+                if dll_matches(name, n) {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Run a loaded DLL's entry point once with DLL_PROCESS_ATTACH during
+/// initial load (kernel CR3 is active, so a fresh ring-3 run is safe).
+fn run_dllmain_initial(name: &str) -> Result<(), &'static str> {
+    let Some(slot) = find_dll_slot(name) else {
+        return Ok(());
+    };
+    let (entry, base) = unsafe { (DLLS[slot].entry, DLLS[slot].base) };
+    if entry == 0 {
+        return Ok(());
+    }
+    let tramp = usermode::prepare_dllmain_trampoline(entry, base, true);
+    let stack_top = usermode::STACK_VA + usermode::STACK_SIZE as u64;
+    let user_rsp = stack_top - 8;
+    usermode::write_u64(user_rsp, 0);
+    let (code, killed) = usermode::run_user(tramp, user_rsp);
+    kprintln!(
+        "[pe] DllMain {} (DLL_PROCESS_ATTACH) -> {}{}",
+        name,
+        code,
+        if killed { " (fault)" } else { "" }
+    );
+    if killed {
+        return Err("DllMain faulted");
+    }
+    if code == 0 {
+        return Err("DllMain returned FALSE");
+    }
+    Ok(())
+}
+
+fn reg_key_handle(idx: usize) -> u64 {
+    0x5000 + idx as u64
+}
+
+fn reg_find_key(path: &[u8]) -> Option<usize> {
+    unsafe {
+        for i in 0..REG_KEY_COUNT {
+            if REG_KEY_PATH_LENS[i] == path.len()
+                && REG_KEY_PATHS[i][..path.len()] == *path
+            {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 fn run_pe_user(bytes: &[u8], name: &str) -> Result<(i32, bool), &'static str> {
     usermode::user_reset();
     desktop::reset_app();
@@ -711,6 +830,9 @@ fn run_pe_user(bytes: &[u8], name: &str) -> Result<(i32, bool), &'static str> {
         CLASS_COUNT = 0;
         WNDPROCS = [(0, 0); MAX_WNDPROCS];
         FILES = [MemFile::EMPTY; MAX_FILES];
+        REG_VALUES = [RegValue::EMPTY; MAX_REG_VALUES];
+        REG_KEY_COUNT = 0;
+        REG_KEY_PATH_LENS = [0; MAX_REG_KEYS];
         LAST_ERROR = 0;
         CMDLINE_VA = 0;
         let n = name.len().min(31);
@@ -724,8 +846,10 @@ fn run_pe_user(bytes: &[u8], name: &str) -> Result<(i32, bool), &'static str> {
         return Err("cannot map user stack");
     }
     load_dll(PARSA_UI_DLL, "parsa_ui.dll", usermode::DLL_VA)?;
+    run_dllmain_initial("parsa_ui.dll")?;
     if name == "winapp.exe" {
         load_dll(WINLIB_DLL, "winlib.dll", usermode::DLL_VA + 0x10000)?;
+        run_dllmain_initial("winlib.dll")?;
     }
     let hdr = parse_pe(bytes)?;
     let mut img = map_image(usermode::IMAGE_VA, bytes, &hdr)?;
@@ -881,8 +1005,13 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
     let id = unsafe { (*frame).rax as u32 };
     if id == SYS_CALLBACK_RETURN {
         let ret = unsafe { (*frame).r10 };
+        let is_dllmain = usermode::callback_is_dllmain();
         if usermode::callback_end(frame, ret) {
-            kprintln!("[win32] WndProc returned {}", ret as i64);
+            if is_dllmain {
+                kprintln!("[pe] DllMain returned {}", ret as i64);
+            } else {
+                kprintln!("[win32] WndProc returned {}", ret as i64);
+            }
             return ret;
         }
         return 0;
@@ -921,15 +1050,19 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             kprintln!("[pe] ExitProcess({})", code);
             usermode::leave(code, false)
         }
+        SYS_DLLMAIN_RETURN => {
+            let code = if a1 != 0 { 1 } else { 0 };
+            usermode::leave(code, false)
+        }
         SYS_GET_TICK_COUNT => TICKS.load(Ordering::Relaxed) * 10,
         SYS_CREATE_WINDOW_EX_W => {
             let mut title = [0u8; 128];
             let n = read_utf16_into(a3, &mut title);
             let title = core::str::from_utf8(&title[..n]).unwrap_or("Window");
-            let x = stack_arg(f, 4).unwrap_or(300) as usize;
-            let y = stack_arg(f, 5).unwrap_or(100) as usize;
-            let w = stack_arg(f, 6).unwrap_or(560) as usize;
-            let h = stack_arg(f, 7).unwrap_or(320) as usize;
+            let x = stack_arg(f, 4).unwrap_or(300) as u32 as usize;
+            let y = stack_arg(f, 5).unwrap_or(100) as u32 as usize;
+            let w = stack_arg(f, 6).unwrap_or(560) as u32 as usize;
+            let h = stack_arg(f, 7).unwrap_or(320) as u32 as usize;
             let hwnd = desktop::win_create(title, x, y, w, h);
             unsafe { CURRENT_HWND = hwnd; }
             kprintln!(
@@ -1021,10 +1154,10 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             let x = a2;
             let y = a3;
             let str_va = a4;
-            let len = stack_arg(f, 4).unwrap_or(0);
+            let len = stack_arg(f, 4).unwrap_or(0) as u32 as usize;
             let mut tmp = [0u8; 256];
             let n = if len > 0 {
-                usermode::read_utf16_n(str_va, len, &mut tmp).unwrap_or(0)
+                usermode::read_utf16_n(str_va, len as u64, &mut tmp).unwrap_or(0)
             } else {
                 usermode::read_utf16(str_va, &mut tmp).unwrap_or(0)
             };
@@ -1039,10 +1172,10 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             let x = a2;
             let y = a3;
             let str_va = a4;
-            let len = stack_arg(f, 4).unwrap_or(0);
+            let len = stack_arg(f, 4).unwrap_or(0) as u32 as usize;
             let mut tmp = [0u8; 256];
             let n = if len > 0 {
-                let take = (len as usize).min(tmp.len());
+                let take = len.min(tmp.len());
                 if usermode::copy_from_user(str_va, &mut tmp[..take]) { take } else { 0 }
             } else {
                 read_ansi_into(str_va, &mut tmp)
@@ -1121,10 +1254,10 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             let title = core::str::from_utf8(&title[..tn]).unwrap_or("Window");
             let mut cls = [0u8; 64];
             let cn = if a2 != 0 { read_ansi_into(a2, &mut cls) } else { 0 };
-            let x = stack_arg(f, 4).unwrap_or(300) as usize;
-            let y = stack_arg(f, 5).unwrap_or(100) as usize;
-            let w = stack_arg(f, 6).unwrap_or(560) as usize;
-            let h = stack_arg(f, 7).unwrap_or(320) as usize;
+            let x = stack_arg(f, 4).unwrap_or(300) as u32 as usize;
+            let y = stack_arg(f, 5).unwrap_or(100) as u32 as usize;
+            let w = stack_arg(f, 6).unwrap_or(560) as u32 as usize;
+            let h = stack_arg(f, 7).unwrap_or(320) as u32 as usize;
             let hwnd = desktop::win_create(title, x, y, w, h);
             unsafe { CURRENT_HWND = hwnd; }
             kprintln!(
@@ -1149,7 +1282,36 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
             } else {
                 read_ansi_into(a1, &mut name)
             };
-            let base = module_base_for(&name[..n]);
+            let mut base = module_base_for(&name[..n]);
+            if id == SYS_LOAD_LIBRARY_A && base == 0 {
+                let dll_name = core::str::from_utf8(&name[..n]).unwrap_or("");
+                if dll_matches(dll_name, "realwin_dll.dll") {
+                    match load_dll(REALWIN_DLL, "realwin_dll.dll", usermode::DLL_VA + 0x20000) {
+                        Ok(()) => {
+                            base = module_base_for(&name[..n]);
+                            kprintln!(
+                                "[win32] LoadLibraryA \"{}\" -> {:#x} (loaded)",
+                                dll_name, base
+                            );
+                            if let Some(slot) = find_dll_slot("realwin_dll.dll") {
+                                let entry = unsafe { DLLS[slot].entry };
+                                if entry != 0 {
+                                    let tramp = usermode::prepare_dllmain_trampoline(entry, base, false);
+                                    if usermode::callback_begin_dllmain(frame, tramp, base, 1, 0, base) {
+                                        return 0;
+                                    }
+                                    kprintln!("[pe] DllMain {}: callback already active", dll_name);
+                                }
+                            }
+                            return base;
+                        }
+                        Err(e) => {
+                            kprintln!("[win32] LoadLibraryA \"{}\" failed: {}", dll_name, e);
+                            return 0;
+                        }
+                    }
+                }
+            }
             if base == 0 {
                 kprintln!(
                     "[win32] {} \"{}\" -> not loaded",
@@ -1158,6 +1320,171 @@ pub extern "C" fn syscall_dispatch_rust(frame: *mut UserFrame) -> u64 {
                 );
             }
             base
+        }
+        SYS_REG_CREATE_KEY_EX_A | SYS_REG_OPEN_KEY_EX_A => {
+            let mut path = [0u8; REG_KEY_CAP];
+            let mut n = read_ansi_into(a2, &mut path);
+            if n == 0 {
+                return 87; // ERROR_INVALID_PARAMETER
+            }
+            let mut created = false;
+            let idx = if let Some(i) = reg_find_key(&path[..n]) {
+                i
+            } else if id == SYS_REG_CREATE_KEY_EX_A {
+                unsafe {
+                    if REG_KEY_COUNT >= MAX_REG_KEYS {
+                        return 1018; // ERROR_NO_MORE_ITEMS
+                    }
+                    let i = REG_KEY_COUNT;
+                    REG_KEY_PATHS[i][..n].copy_from_slice(&path[..n]);
+                    REG_KEY_PATH_LENS[i] = n;
+                    REG_KEY_COUNT += 1;
+                    created = true;
+                    i
+                }
+            } else {
+                return 2; // ERROR_FILE_NOT_FOUND
+            };
+            let handle = reg_key_handle(idx);
+            let out_ptr = if id == SYS_REG_CREATE_KEY_EX_A {
+                stack_arg(f, 7).unwrap_or(0)
+            } else {
+                stack_arg(f, 4).unwrap_or(0)
+            };
+            if out_ptr != 0 {
+                usermode::write_u64(out_ptr, handle);
+            }
+            if id == SYS_REG_CREATE_KEY_EX_A {
+                let disp_ptr = stack_arg(f, 8).unwrap_or(0);
+                if disp_ptr != 0 {
+                    usermode::write_u32(disp_ptr, if created { 1 } else { 2 });
+                }
+            }
+            kprintln!(
+                "[win32] {} \"{}\" -> handle {:#x}",
+                if id == SYS_REG_CREATE_KEY_EX_A { "RegCreateKeyExA" } else { "RegOpenKeyExA" },
+                core::str::from_utf8(&path[..n]).unwrap_or("?"),
+                handle
+            );
+            0
+        }
+        SYS_REG_SET_VALUE_EX_A => {
+            if a1 < 0x5000 || a1 >= 0x5000 + MAX_REG_KEYS as u64 {
+                return 6; // ERROR_INVALID_HANDLE
+            }
+            let key = (a1 - 0x5000) as u8;
+            let mut name = [0u8; REG_NAME_CAP];
+            let n = read_ansi_into(a2, &mut name);
+            let typ = a4 as u32;
+            let data_ptr = stack_arg(f, 4).unwrap_or(0);
+            let len = stack_arg(f, 5).unwrap_or(0) as u32 as usize;
+            let take = len.min(REG_DATA_CAP);
+            let mut data = [0u8; REG_DATA_CAP];
+            if take > 0 && !usermode::copy_from_user(data_ptr, &mut data[..take]) {
+                return 87;
+            }
+            unsafe {
+                let mut slot = None;
+                for i in 0..MAX_REG_VALUES {
+                    if REG_VALUES[i].used
+                        && REG_VALUES[i].key == key
+                        && REG_VALUES[i].name_len == n
+                        && REG_VALUES[i].name[..n] == name[..n]
+                    {
+                        slot = Some(i);
+                        break;
+                    }
+                }
+                let idx = match slot {
+                    Some(i) => i,
+                    None => {
+                        let mut found = None;
+                        for i in 0..MAX_REG_VALUES {
+                            if !REG_VALUES[i].used {
+                                found = Some(i);
+                                break;
+                            }
+                        }
+                        match found {
+                            Some(i) => {
+                                REG_VALUES[i] = RegValue::EMPTY;
+                                REG_VALUES[i].used = true;
+                                REG_VALUES[i].key = key;
+                                i
+                            }
+                            None => return 1018,
+                        }
+                    }
+                };
+                let v = &mut REG_VALUES[idx];
+                v.name[..n].copy_from_slice(&name[..n]);
+                v.name_len = n;
+                v.typ = typ;
+                v.data[..take].copy_from_slice(&data[..take]);
+                v.len = take;
+            }
+            kprintln!(
+                "[win32] RegSetValueExA \"{}\" type {} ({} bytes)",
+                core::str::from_utf8(&name[..n]).unwrap_or("?"),
+                typ,
+                take
+            );
+            0
+        }
+        SYS_REG_QUERY_VALUE_EX_A => {
+            if a1 < 0x5000 || a1 >= 0x5000 + MAX_REG_KEYS as u64 {
+                return 6;
+            }
+            let key = (a1 - 0x5000) as u8;
+            let mut name = [0u8; REG_NAME_CAP];
+            let n = read_ansi_into(a2, &mut name);
+            let data_ptr = stack_arg(f, 4).unwrap_or(0);
+            let size_ptr = stack_arg(f, 5).unwrap_or(0);
+            let mut cap = if size_ptr != 0 {
+                usermode::read_u32(size_ptr).unwrap_or(0) as usize
+            } else {
+                0
+            };
+            let mut found = None;
+            unsafe {
+                for i in 0..MAX_REG_VALUES {
+                    let v = &REG_VALUES[i];
+                    if v.used && v.key == key && v.name_len == n && v.name[..n] == name[..n] {
+                        found = Some((v.typ, v.len, v.data));
+                        break;
+                    }
+                }
+            }
+            let Some((typ, len, data)) = found else {
+                return 2; // ERROR_FILE_NOT_FOUND
+            };
+            if a4 != 0 {
+                usermode::write_u32(a4, typ);
+            }
+            if size_ptr != 0 {
+                usermode::write_u32(size_ptr, len as u32);
+            }
+            if data_ptr == 0 {
+                return 0;
+            }
+            if cap < len {
+                return 234; // ERROR_MORE_DATA
+            }
+            if len > 0 && !usermode::copy_to_user(data_ptr, &data[..len]) {
+                return 87;
+            }
+            cap = len;
+            kprintln!(
+                "[win32] RegQueryValueExA \"{}\" -> type {} ({} bytes)",
+                core::str::from_utf8(&name[..n]).unwrap_or("?"),
+                typ,
+                cap
+            );
+            0
+        }
+        SYS_REG_CLOSE_KEY => {
+            kprintln!("[win32] RegCloseKey({:#x})", a1);
+            0
         }
         SYS_GET_PROC_ADDRESS => {
             let mut name = [0u8; 64];

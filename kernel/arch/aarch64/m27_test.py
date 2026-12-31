@@ -27,6 +27,7 @@ KERNEL = os.path.join(HERE, "target/aarch64-unknown-none/release/parsaos-aarch64
 IMG = os.path.join(HERE, "target/m27-test.img")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "../../../docs/screenshot-m27.png")
 PPM = "/tmp/parsaos-screen-m27.ppm"
+DONGLE_IMG = os.path.join(HERE, "target/m27-dongle.img")
 
 sys.path.insert(0, HERE)
 from screenshot import ppm_to_png  # noqa: E402
@@ -52,6 +53,9 @@ def run_boot(tag, commands, screenshot=False):
         "-device", "virtio-keyboard-device",
         "-device", "virtio-blk-device,drive=hd0",
         "-drive", f"if=none,file={IMG},format=raw,id=hd0",
+        "-device", "qemu-xhci",
+        "-drive", f"if=none,file={DONGLE_IMG},format=raw,id=dongle",
+        "-device", "usb-storage,drive=dongle",
         "-display", "none",
         "-serial", f"file:{log}", "-qmp", f"unix:{sock},server,nowait",
         "-kernel", KERNEL,
@@ -82,6 +86,12 @@ def main():
     os.makedirs(os.path.dirname(IMG), exist_ok=True)
     with open(IMG, "wb") as f:
         f.truncate(1024 * 1024)
+    lic_path = os.path.join(HERE, "../../../apps/licenses/parsa-dongle.lic")
+    with open(lic_path, "rb") as f:
+        lic = f.read()
+    with open(DONGLE_IMG, "wb") as f:
+        f.write(lic)
+        f.truncate(1024 * 1024)
 
     log1 = run_boot("boot1", [
         ("db run /sql/demo.sql", 2.2),
@@ -91,6 +101,7 @@ def main():
         ("db select name from customers where city = 'tehran' order by id", 1.2),
         ("db delete from customers where id = 4", 1.0),
         ("dongle", 1.2),
+        ("dongle usb", 1.2),
         ("dongle verify /etc/parsa-dongle-bad.lic", 1.2),
         ("sync", 1.5),
     ])
@@ -111,7 +122,7 @@ def main():
     print(log2, end="")
 
     checks1 = [
-        "ramfs: 34 files seeded",
+        "ramfs: 35 files seeded",
         "[shell] [db] ok: table customers created",
         "[shell] [db] ok: 3 rows inserted into customers",
         "[shell] [db] id | name | city",
@@ -139,12 +150,15 @@ def main():
         "[shell]   expires: 2027-12-31",
         "[shell]   capability: granted to parsa-accounting",
         "[dongle] valid license for parsa-accounting (ParsaSoft)",
+        "usb: dongle token ready (391 bytes from USB mass-storage LBA 0)",
+        "[shell] [dongle] USB token: license VALID (RSA-1024/SHA-256 signature verified)",
+        "[dongle] valid USB token license for parsa-accounting (ParsaSoft)",
         "[shell] dongle: INVALID license (signature verification failed): dongle missing or tampered",
         "[dongle] rejected /etc/parsa-dongle-bad.lic: signature verification failed",
-        "[shell] synced 35 files (",
+        "[shell] synced 36 files (",
     ]
     checks2 = [
-        "pfs: loaded 35 files (",
+        "pfs: loaded 36 files (",
         "[db] loaded 1 table(s) from /var/lib/parsadb",
         "[shell] table customers (3 columns, 3 rows)",
         "[shell] [db] name | city",
@@ -154,7 +168,7 @@ def main():
         "[shell] [db] (3 rows)",
         "[shell] [print] wrote /out.pdf (",
         "1 page, 4 lines, 3 Persian RTL)",
-        "[shell] [print] PDF 1.4 with embedded 612x792 RGB page image (render-to-PDF)",
+        "[shell] [print] PDF 1.4 with embedded 612x792 RGB page image (render-to-PDF) + 1 selectable Latin text line(s)",
         "[shell] /out.pdf (",
         "[shell]   PDF document (ParsaOS print output)",
         "[shell]   profile: native Parsa",

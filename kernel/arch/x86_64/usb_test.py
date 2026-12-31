@@ -67,25 +67,40 @@ def main():
             os.unlink(p)
     proc = subprocess.Popen([
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-vga", "std",
-        "-device", "qemu-xhci", "-device", "usb-kbd",
+        "-device", "qemu-xhci",
         "-display", "none",
         "-serial", f"file:{LOG}", "-qmp", f"unix:{SOCK},server,nowait",
         "-no-reboot", "-kernel", KERNEL,
     ])
+    def read_log():
+        if os.path.exists(LOG):
+            with open(LOG, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        return ""
+
     def wait_log(substr, timeout=20.0):
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if os.path.exists(LOG):
-                with open(LOG, encoding="utf-8", errors="replace") as f:
-                    if substr in f.read():
-                        return True
+            if substr in read_log():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def wait_log_count(substr, count, timeout=15.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if read_log().count(substr) >= count:
+                return True
             time.sleep(0.1)
         return False
 
     try:
-        wait_log("[usb] HID keyboard ready")
         wait_log("glass desktop ready")
         q = Qmp(SOCK)
+        time.sleep(0.6)
+        q.execute("device_add", {"driver": "usb-kbd", "id": "kbd0"})
+        wait_log("[usb] hotplug: keyboard attached and ready", 12)
+        wait_log("[usb] HID keyboard ready", 8)
         wait_log('CreateWindowExW "WinApp Demo"')
         time.sleep(0.3)
         for k in ("h", "i", "ret"):
@@ -121,6 +136,8 @@ def main():
         "[usb] slot 1 addressed (EP0 ready)",
         "[usb] device 0627:0001",
         "[usb] interface class 3 subclass 1 protocol 1 (HID boot keyboard = 3/1/1)",
+        "[usb] no HID boot keyboard found on any port (hotplug polling enabled)",
+        "[usb] hotplug: keyboard attached and ready",
         "[usb] HID keyboard ready: EP0x81 IN, mps 8, interval 7 ms (boot protocol)",
         "[usb] key usage 0x0b -> 0x68",
         "[usb] key usage 0x0c -> 0x69",
@@ -131,6 +148,12 @@ def main():
         "[win32] CreateWindowExA \"RealWin Demo\"",
         "[win32] [realwin] Hello from a real compiled Win32 PE!",
         "[win32] [realwin] file write ok",
+        "[win32] [realwin] Registry ok",
+        "[pe] loaded DLL realwin_dll.dll at 0x1a0020000",
+        '[win32] LoadLibraryA "realwin_dll.dll" -> 0x1a0020000 (loaded)',
+        "[win32] [realdll] DllMain PROCESS_ATTACH",
+        "[pe] DllMain returned ",
+        "[win32] [realwin] real DLL ok",
         "[win32] [realwin] WndProc WM_CHAR",
         "[pe] realwin.exe exited with code 7",
         "[win32] TextOutW",

@@ -125,8 +125,10 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  db <sql>         run SQL on the native database",
                 "  db run <file>    run a .sql script from ramfs",
                 "  print <f> [out]  render text to PDF (default /print/out.pdf)",
-                "  dongle [verify f] verify the signed license dongle",
+                "  dongle [verify f] verify the signed license dongle (or 'dongle usb')",
                 "  ifconfig         show network config (virtio-net)",
+                "  dhcp             acquire an IPv4 lease (DHCP discover/request)",
+                "  netstat          show active TCP connections",
                 "  ping <ip|host>   ICMP echo",
                 "  wget <url> [out] HTTP GET into ramfs",
                 "  browse <url>     fetch a page and open the browser",
@@ -134,7 +136,7 @@ pub(crate) fn shell_exec(cmdline: &str) {
                 "  sound            show the virtio-snd device",
                 "  beep [freq] [ms] play a sine tone (default 440 Hz, 500 ms)",
                 "  usb              show the xHCI USB keyboard",
-                "  store [list|search <t>|info <n>|install <n>|remove <n>|open]",
+                "  store [list|search <t>|info <n>|install <n>|remove <n>|open|sync <url>]",
                 "                   App Store catalog, install/remove, GUI window",
                 "  update [check|status|apply <file>|rollback]",
                 "                   signed system updates + single-step rollback",
@@ -295,6 +297,8 @@ pub(crate) fn shell_exec(cmdline: &str) {
         "print" => print_command(fs, rest),
         "dongle" => dongle_command(fs, rest),
         "ifconfig" | "ip" => ifconfig_command(),
+        "dhcp" => dhcp_command(),
+        "netstat" => netstat_command(),
         "ping" => ping_command(rest),
         "wget" => wget_command(rest),
         "browse" => browse_command(rest),
@@ -411,11 +415,48 @@ fn print_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
         st.lines,
         st.persian_lines
     ));
-    shell_out("[print] PDF 1.4 with embedded 612x792 RGB page image (render-to-PDF)");
+    shell_out(&format!(
+        "[print] PDF 1.4 with embedded 612x792 RGB page image (render-to-PDF) + {} selectable Latin text line(s)",
+        st.text_lines
+    ));
 }
 
-/// Milestone 27: verify the signed software dongle license.
+/// Milestone 27: verify the signed software dongle license (file or
+/// USB mass-storage token via `dongle usb`).
 fn dongle_command(fs: &crate::ramfs::Ramfs, rest: &str) {
+    if rest.trim() == "usb" {
+        let Some(text) = crate::usb::dongle_token() else {
+            shell_out("dongle: no USB dongle token found");
+            return;
+        };
+        match crate::dongle::verify_license(&text) {
+            Ok(info) => {
+                let s = crate::dongle::summary(&info);
+                let mut lines = s.lines();
+                if let Some(first) = lines.next() {
+                    shell_out(&format!(
+                        "[dongle] USB token: {}",
+                        first.trim_start_matches("dongle: ")
+                    ));
+                }
+                for line in lines {
+                    shell_out(line);
+                }
+                kprintln!(
+                    "[dongle] valid USB token license for {} ({})",
+                    info.app, info.vendor
+                );
+            }
+            Err(e) => {
+                shell_out(&format!(
+                    "dongle: INVALID USB token license ({}): token missing or tampered",
+                    e
+                ));
+                kprintln!("[dongle] rejected USB token: {}", e);
+            }
+        }
+        return;
+    }
     let path = if rest.is_empty() {
         "/etc/parsa-dongle.lic"
     } else if let Some(p) = rest.strip_prefix("verify ") {
@@ -610,9 +651,25 @@ pub(crate) fn store_is_installed(name: &str) -> bool {
     store_is_installed_fs(crate::ramfs::ramfs(), name)
 }
 
-/// Catalog entries (parsed once per call; the catalog is tiny).
+const REMOTE_CATALOG: &str = "/etc/store/catalog-remote.tsv";
+
+/// Catalog entries: the built-in catalog merged with a synced remote
+/// catalog (remote entries override built-in entries with the same name).
 pub(crate) fn store_entries() -> Vec<crate::store::Entry> {
-    crate::store::catalog()
+    let mut entries = crate::store::catalog();
+    let fs = crate::ramfs::ramfs();
+    if let Some(text) = fs.read_string(REMOTE_CATALOG) {
+        if let Ok(remote) = crate::store::parse_catalog(&text) {
+            for e in remote {
+                if let Some(pos) = entries.iter().position(|x| x.name == e.name) {
+                    entries[pos] = e;
+                } else {
+                    entries.push(e);
+                }
+            }
+        }
+    }
+    entries
 }
 
 fn dependency_names(field: &str) -> Vec<String> {
@@ -636,7 +693,33 @@ pub(crate) fn store_install_app(
     if store_is_installed_fs(fs, name) {
         return Err(format!("{} {} is already installed", entry.name, entry.version));
     }
-    let (packages, files) = install_from_cache(fs, &entry.package)?;
+    let package_path = if entry.package.starts_with("http://") {
+        let dest = format!("/var/cache/parsa/debs/{}.deb", entry.name);
+        match crate::net::http_get(&entry.package, 8000) {
+            Ok((_, resp)) => {
+                if resp.status != 200 {
+                    return Err(format!(
+                        "download failed: HTTP {} {} for {}",
+                        resp.status, resp.reason, entry.package
+                    ));
+                }
+                kprintln!(
+                    "[store] downloaded {} ({} bytes) -> {}",
+                    entry.package,
+                    resp.body.len(),
+                    dest
+                );
+                fs.put(&dest, &resp.body);
+                dest
+            }
+            Err(e) => return Err(format!("download failed: {}: {}", entry.package, e)),
+        }
+    } else if entry.package.starts_with("https://") {
+        return Err(String::from("https:// package URLs are not supported (no TLS yet)"));
+    } else {
+        entry.package.clone()
+    };
+    let (packages, files) = install_from_cache(fs, &package_path)?;
     let msg = format!(
         "[store] installed {} {} ({} packages, {} files)",
         entry.name, entry.version, packages, files
@@ -711,6 +794,39 @@ fn store_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
         Some((a, b)) => (a, b.trim()),
         None => (rest, ""),
     };
+    if sub == "sync" {
+        if arg.is_empty() {
+            shell_out("usage: store sync <http://catalog-url>");
+            return;
+        }
+        kprintln!("[store] syncing catalog from {}", arg);
+        match crate::net::http_get(arg, 8000) {
+            Ok((_, resp)) => {
+                if resp.status != 200 {
+                    shell_out(&format!(
+                        "[store] sync failed: HTTP {} {}",
+                        resp.status, resp.reason
+                    ));
+                    return;
+                }
+                let text = String::from_utf8_lossy(&resp.body).into_owned();
+                match crate::store::parse_catalog(&text) {
+                    Ok(remote) => {
+                        fs.put(REMOTE_CATALOG, &resp.body);
+                        let msg = format!(
+                            "[store] synced {} remote app(s) from {} into {}",
+                            remote.len(), arg, REMOTE_CATALOG
+                        );
+                        kprintln!("{}", msg);
+                        shell_out(&msg);
+                    }
+                    Err(e) => shell_out(&format!("[store] sync failed: bad catalog: {}", e)),
+                }
+            }
+            Err(e) => shell_out(&format!("[store] sync failed: {}: {}", arg, e)),
+        }
+        return;
+    }
     let entries = store_entries();
     match sub {
         "" | "list" => {
@@ -782,7 +898,7 @@ fn store_command(fs: &mut crate::ramfs::Ramfs, rest: &str) {
                 shell_out("[store] GUI not available");
             }
         }
-        _ => shell_out("usage: store [list|search <term>|info <name>|install <name>|remove <name>|open]"),
+        _ => shell_out("usage: store [list|search <term>|info <name>|install <name>|remove <name>|open|sync <url>]"),
     }
 }
 
@@ -841,13 +957,14 @@ fn update_status(fs: &crate::ramfs::Ramfs) {
     let cur = current_version(fs);
     shell_out(&format!("[update] system version {} ({})", cur, RELEASE_PATH));
     match fs.read_string(UPDATE_STATE) {
-        Some(text) => match crate::update::parse_state(&text) {
-            Ok((prev, entries)) => {
+        Some(text) => match crate::update::parse_state_step(&text) {
+            Ok((step, prev, entries)) => {
                 let backed_up = entries.iter().filter(|e| e.existed).count();
                 shell_out(&format!(
                     "[update] active update from {} (rollback available: {} files, {} backed up)",
                     prev, entries.len(), backed_up
                 ));
+                shell_out(&format!("[update] rollback stack depth: {}", step));
             }
             Err(e) => shell_out(&format!("[update] state unreadable: {}", e)),
         },
@@ -868,8 +985,15 @@ fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
         .ok_or_else(|| format!("no such update bundle: {}", path))?
         .to_vec();
     let u = crate::update::verify(&bytes).map_err(|e| format!("{}: {}", path, e))?;
-    if fs.read(UPDATE_STATE).is_some() {
-        return Err(String::from("an update is already active; run 'update rollback' first"));
+    let next_step = match fs.read_string(UPDATE_STATE) {
+        Some(text) => match crate::update::parse_state_step(&text) {
+            Ok((step, _, _)) => step + 1,
+            Err(e) => return Err(format!("existing update state: {}", e)),
+        },
+        None => 1,
+    };
+    if next_step > 16 {
+        return Err(String::from("update rollback stack is full (16 steps); roll back first"));
     }
     let cur = current_version(fs);
     if !crate::update::version_gt(&u.version, &cur) {
@@ -883,7 +1007,7 @@ fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
         let old = fs.read(&r.path).map(|b| b.to_vec());
         let existed = old.is_some();
         if let Some(data) = old {
-            fs.put(&crate::update::backup_path(i), &data);
+            fs.put(&crate::update::backup_path_for(next_step, i), &data);
         }
         entries.push(crate::update::StateEntry {
             path: r.path.clone(),
@@ -896,7 +1020,7 @@ fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
         let old = fs.read(RELEASE_PATH).map(|b| b.to_vec());
         let existed = old.is_some();
         if let Some(data) = old {
-            fs.put(&crate::update::backup_path(idx), &data);
+            fs.put(&crate::update::backup_path_for(next_step, idx), &data);
         }
         entries.push(crate::update::StateEntry {
             path: String::from(RELEASE_PATH),
@@ -926,10 +1050,9 @@ fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
     if !has_release {
         fs.put(RELEASE_PATH, crate::update::release_file(&u.version).as_bytes());
     }
-    fs.put(
-        UPDATE_STATE,
-        crate::update::format_state(&cur, &entries).as_bytes(),
-    );
+    let state_text = crate::update::format_state_step(next_step, &cur, &entries);
+    fs.put(UPDATE_STATE, state_text.as_bytes());
+    fs.put(&format!("{}.{}", UPDATE_STATE, next_step), state_text.as_bytes());
     let name = path.rsplit('/').next().unwrap_or(&path);
     shell_out(&format!(
         "[update] verified {} (version {}, {} records) - {}",
@@ -940,6 +1063,7 @@ fn update_apply(fs: &mut crate::ramfs::Ramfs, arg: &str) -> Result<(), String> {
         updated, added, removed
     ));
     shell_out(&format!("[update] system version {} -> {}", cur, u.version));
+    shell_out(&format!("[update] rollback stack depth: {}", next_step));
     Ok(())
 }
 
@@ -947,13 +1071,18 @@ fn update_rollback(fs: &mut crate::ramfs::Ramfs) -> Result<(), String> {
     let state_text = fs
         .read_string(UPDATE_STATE)
         .ok_or_else(|| String::from("no active update to roll back"))?;
-    let (prev, entries) =
-        crate::update::parse_state(&state_text).map_err(|e| format!("state: {}", e))?;
+    let (step, prev, entries) =
+        crate::update::parse_state_step(&state_text).map_err(|e| format!("state: {}", e))?;
     let cur = current_version(fs);
+    let prev_state = if step > 1 {
+        fs.read_string(&format!("{}.{}", UPDATE_STATE, step - 1))
+    } else {
+        None
+    };
     let mut restored = 0usize;
     for (i, e) in entries.iter().enumerate().rev() {
         if e.existed {
-            let backup = crate::update::backup_path(i);
+            let backup = crate::update::backup_path_for(step, i);
             let data = fs
                 .read(&backup)
                 .ok_or_else(|| format!("missing backup file {}", backup))?
@@ -967,6 +1096,13 @@ fn update_rollback(fs: &mut crate::ramfs::Ramfs) -> Result<(), String> {
     }
     fs.put(RELEASE_PATH, crate::update::release_file(&prev).as_bytes());
     fs.remove(UPDATE_STATE);
+    fs.remove(&format!("{}.{}", UPDATE_STATE, step));
+    if let Some(prev_text) = prev_state {
+        fs.put(UPDATE_STATE, prev_text.as_bytes());
+        shell_out(&format!("[update] rollback stack depth: {}", step - 1));
+    } else {
+        shell_out("[update] no active update (rollback unavailable)");
+    }
     shell_out(&format!(
         "[update] rolled back {} -> {} ({} files restored)",
         cur, prev, restored
@@ -1131,10 +1267,53 @@ fn ifconfig_command() {
     shell_out(&format!("[net] gateway {}", crate::net::gateway_string()));
     shell_out(&format!("[net] dns {}", crate::net::dns_string()));
     shell_out(&format!("[net] mac {}", crate::net::mac_string()));
+    let lease = crate::net::lease_secs();
+    if lease > 0 {
+        shell_out(&format!("[net] lease {}s (DHCP)", lease));
+    }
     shell_out(&format!(
         "[net] frames rx={} tx={}",
         crate::net::rx_packets(),
         crate::net::tx_packets()
+    ));
+}
+
+/// Milestone 28 follow-up: DHCPv4 lease acquisition.
+fn dhcp_command() {
+    if !crate::net::ready() {
+        shell_out("[net] no network device (run QEMU with -netdev user,id=n0 -device virtio-net-device,netdev=n0)");
+        return;
+    }
+    match crate::net::dhcp(5000) {
+        Ok(l) => {
+            let ip = crate::net::ip_to_string(l.ip);
+            let gw = crate::net::ip_to_string(l.gateway);
+            let dns = crate::net::ip_to_string(l.dns);
+            kprintln!(
+                "[net] DHCP lease {}/{} gateway {} dns {} ({}s)",
+                ip, l.prefix, gw, dns, l.lease_secs
+            );
+            shell_out(&format!(
+                "[net] DHCP lease {}/{} gateway {} dns {} ({}s)",
+                ip, l.prefix, gw, dns, l.lease_secs
+            ));
+        }
+        Err(e) => {
+            kprintln!("[net] DHCP failed: {}", e);
+            shell_out(&format!("dhcp: {}", e));
+        }
+    }
+}
+
+/// Milestone 28 follow-up: active TCP connection table summary.
+fn netstat_command() {
+    if !crate::net::ready() {
+        shell_out("[net] no network device");
+        return;
+    }
+    shell_out(&format!(
+        "[net] tcp connections: {} active (table supports multiple simultaneous sockets)",
+        crate::net::tcp_connections()
     ));
 }
 

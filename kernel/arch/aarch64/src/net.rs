@@ -73,10 +73,10 @@ const RXQ: usize = 16;
 const TXQ: usize = 16;
 const BUF_SIZE: usize = 2048;
 
-pub(crate) const OUR_IP: [u8; 4] = [10, 0, 2, 15];
-pub(crate) const GATEWAY_IP: [u8; 4] = [10, 0, 2, 2];
-pub(crate) const DNS_IP: [u8; 4] = [10, 0, 2, 3];
-pub(crate) const PREFIX_LEN: u8 = 24;
+pub(crate) const DEFAULT_IP: [u8; 4] = [10, 0, 2, 15];
+pub(crate) const DEFAULT_GATEWAY: [u8; 4] = [10, 0, 2, 2];
+pub(crate) const DEFAULT_DNS: [u8; 4] = [10, 0, 2, 3];
+pub(crate) const DEFAULT_PREFIX: u8 = 24;
 
 fn mmio_read(base: usize, off: usize) -> u32 {
     unsafe { read_volatile((base + off) as *const u32) }
@@ -343,7 +343,7 @@ impl NetDev {
                 i,
                 if version == 2 { "modern" } else { "legacy" },
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                format_ipv4(OUR_IP), PREFIX_LEN, format_ipv4(GATEWAY_IP), format_ipv4(DNS_IP)
+                format_ipv4(DEFAULT_IP), DEFAULT_PREFIX, format_ipv4(DEFAULT_GATEWAY), format_ipv4(DEFAULT_DNS)
             );
             return true;
         }
@@ -449,15 +449,30 @@ struct TcpConn {
     peer_fin: bool,
 }
 
+pub(crate) struct LeaseInfo {
+    pub ip: [u8; 4],
+    pub prefix: u8,
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+    pub lease_secs: u32,
+}
+
 struct NetState {
     dev: NetDev,
     arp: Vec<([u8; 4], [u8; 6])>,
+    ip: [u8; 4],
+    gateway: [u8; 4],
+    dns: [u8; 4],
+    prefix: u8,
+    lease_secs: u32,
     ip_id: u16,
     dns_pending: Option<(u16, u16)>,
     dns_result: Option<Result<[u8; 4], &'static str>>,
     ping_pending: Option<(u16, u16)>,
     ping_result: Option<Vec<u8>>,
-    tcp: Option<TcpConn>,
+    dhcp_pending: Option<u32>,
+    dhcp_result: Option<Result<DhcpReply, &'static str>>,
+    tcp: Vec<TcpConn>,
     rx_packets: u64,
     tx_packets: u64,
 }
@@ -467,12 +482,19 @@ impl NetState {
         NetState {
             dev: NetDev::empty(),
             arp: Vec::new(),
+            ip: DEFAULT_IP,
+            gateway: DEFAULT_GATEWAY,
+            dns: DEFAULT_DNS,
+            prefix: DEFAULT_PREFIX,
+            lease_secs: 0,
             ip_id: 1,
             dns_pending: None,
             dns_result: None,
             ping_pending: None,
             ping_result: None,
-            tcp: None,
+            dhcp_pending: None,
+            dhcp_result: None,
+            tcp: Vec::new(),
             rx_packets: 0,
             tx_packets: 0,
         }
@@ -533,15 +555,24 @@ pub(crate) fn mac_string() -> String {
 }
 
 pub(crate) fn ip_string() -> String {
-    format!("{}/{}", format_ipv4(OUR_IP), PREFIX_LEN)
+    let ns = state();
+    format!("{}/{}", format_ipv4(ns.ip), ns.prefix)
 }
 
 pub(crate) fn gateway_string() -> String {
-    format_ipv4(GATEWAY_IP)
+    format_ipv4(state().gateway)
 }
 
 pub(crate) fn dns_string() -> String {
-    format_ipv4(DNS_IP)
+    format_ipv4(state().dns)
+}
+
+pub(crate) fn lease_secs() -> u32 {
+    state().lease_secs
+}
+
+pub(crate) fn tcp_connections() -> usize {
+    state().tcp.len()
 }
 
 pub(crate) fn device_string() -> String {
@@ -582,7 +613,7 @@ fn send_tcp(
         return;
     };
     let seg = build_tcp(
-        OUR_IP,
+        ns.ip,
         remote_ip,
         local_port,
         remote_port,
@@ -593,7 +624,7 @@ fn send_tcp(
         payload,
     );
     let id = ns.next_ip_id();
-    let pkt = build_ipv4(OUR_IP, remote_ip, IP_PROTO_TCP, &seg, id);
+    let pkt = build_ipv4(ns.ip, remote_ip, IP_PROTO_TCP, &seg, id);
     let frame = build_eth(mac, ns.dev.mac, ETH_IPV4, &pkt);
     if ns.dev.tx_frame(&frame).is_ok() {
         ns.tx_packets += 1;
@@ -610,9 +641,9 @@ fn send_udp(
     let mac = ns
         .arp_lookup(dst_ip)
         .ok_or("no ARP entry for destination")?;
-    let seg = build_udp(OUR_IP, dst_ip, sport, dport, payload);
+    let seg = build_udp(ns.ip, dst_ip, sport, dport, payload);
     let id = ns.next_ip_id();
-    let pkt = build_ipv4(OUR_IP, dst_ip, IP_PROTO_UDP, &seg, id);
+    let pkt = build_ipv4(ns.ip, dst_ip, IP_PROTO_UDP, &seg, id);
     let frame = build_eth(mac, ns.dev.mac, ETH_IPV4, &pkt);
     ns.dev.tx_frame(&frame)?;
     ns.tx_packets += 1;
@@ -627,7 +658,7 @@ fn handle_icmp(ns: &mut NetState, ip: &Ipv4Packet) {
         if let Some(mac) = ns.arp_lookup(ip.src) {
             let reply_icmp = build_icmp_echo(0, icmp.id, icmp.seq, icmp.payload);
             let id = ns.next_ip_id();
-            let reply_ip = build_ipv4(OUR_IP, ip.src, IP_PROTO_ICMP, &reply_icmp, id);
+            let reply_ip = build_ipv4(ns.ip, ip.src, IP_PROTO_ICMP, &reply_icmp, id);
             let frame = build_eth(mac, ns.dev.mac, ETH_IPV4, &reply_ip);
             if ns.dev.tx_frame(&frame).is_ok() {
                 ns.tx_packets += 1;
@@ -647,8 +678,19 @@ fn handle_udp(ns: &mut NetState, ip: &Ipv4Packet) {
     let Some(udp) = parse_udp(ip.payload) else {
         return;
     };
+    if udp.dport == 68 && udp.sport == 67 {
+        if let Some(xid) = ns.dhcp_pending {
+            if let Some(reply) = parse_dhcp_reply(udp.payload) {
+                if reply.xid == xid {
+                    ns.dhcp_result = Some(Ok(reply));
+                    ns.dhcp_pending = None;
+                }
+            }
+        }
+        return;
+    }
     if let Some((txid, lport)) = ns.dns_pending {
-        if udp.dport == lport && udp.sport == 53 && ip.src == DNS_IP {
+        if udp.dport == lport && udp.sport == 53 && ip.src == ns.dns {
             let res = parse_dns_a_response(udp.payload, txid)
                 .and_then(|r| r.ok_or("DNS response has no A record"));
             ns.dns_result = Some(res);
@@ -661,18 +703,17 @@ fn handle_tcp(ns: &mut NetState, ip: &Ipv4Packet) {
     let Some(seg) = parse_tcp(ip.payload) else {
         return;
     };
-    let (remote_ip, remote_port, local_port) = match ns.tcp.as_ref() {
-        Some(c)
-            if c.local_port == seg.dport
-                && c.remote_port == seg.sport
-                && c.remote_ip == ip.src =>
-        {
-            (c.remote_ip, c.remote_port, c.local_port)
-        }
-        _ => return,
+    let Some(ci) = ns.tcp.iter().position(|c| {
+        c.local_port == seg.dport && c.remote_port == seg.sport && c.remote_ip == ip.src
+    }) else {
+        return;
+    };
+    let (remote_ip, remote_port, local_port) = {
+        let c = &ns.tcp[ci];
+        (c.remote_ip, c.remote_port, c.local_port)
     };
     let (state, seq, ack, peer_fin) = {
-        let c = ns.tcp.as_ref().unwrap();
+        let c = &ns.tcp[ci];
         (c.state, c.seq, c.ack, c.peer_fin)
     };
     let mut new_state = state;
@@ -730,7 +771,7 @@ fn handle_tcp(ns: &mut NetState, ip: &Ipv4Packet) {
     }
     let mut new_seq = seq;
     {
-        let c = ns.tcp.as_mut().unwrap();
+        let c = &mut ns.tcp[ci];
         c.state = new_state;
         c.ack = new_ack;
         c.peer_fin = new_peer_fin;
@@ -762,7 +803,7 @@ fn handle_tcp(ns: &mut NetState, ip: &Ipv4Packet) {
             &[],
         );
         new_seq = new_seq.wrapping_add(1);
-        let c = ns.tcp.as_mut().unwrap();
+        let c = &mut ns.tcp[ci];
         c.seq = new_seq;
         c.state = TcpState::FinWait;
     }
@@ -778,9 +819,9 @@ fn handle_frame(ns: &mut NetState, frame: &[u8]) {
                 return;
             };
             ns.arp_learn(arp.sender_ip, arp.sender_mac);
-            if arp.op == 1 && arp.target_ip == OUR_IP {
+            if arp.op == 1 && arp.target_ip == ns.ip {
                 let reply =
-                    build_arp_reply(ns.dev.mac, OUR_IP, arp.sender_mac, arp.sender_ip);
+                    build_arp_reply(ns.dev.mac, ns.ip, arp.sender_mac, arp.sender_ip);
                 if ns.dev.tx_frame(&reply).is_ok() {
                     ns.tx_packets += 1;
                 }
@@ -790,7 +831,8 @@ fn handle_frame(ns: &mut NetState, frame: &[u8]) {
             let Some(ip) = parse_ipv4_packet(eth.payload) else {
                 return;
             };
-            if ip.dst != OUR_IP && ip.dst != [255, 255, 255, 255] {
+            let dhcp = ip.proto == IP_PROTO_UDP && ns.dhcp_pending.is_some();
+            if ip.dst != ns.ip && ip.dst != [255, 255, 255, 255] && !dhcp {
                 return;
             }
             match ip.proto {
@@ -829,7 +871,7 @@ pub(crate) fn poll(ms: u64) {
 }
 
 fn arp_resolve(ns: &mut NetState, ip: [u8; 4], deadline: u64) -> Result<[u8; 6], &'static str> {
-    if ip == OUR_IP {
+    if ip == ns.ip {
         return Ok(ns.dev.mac);
     }
     if ip == [255, 255, 255, 255] {
@@ -838,7 +880,7 @@ fn arp_resolve(ns: &mut NetState, ip: [u8; 4], deadline: u64) -> Result<[u8; 6],
     if let Some(mac) = ns.arp_lookup(ip) {
         return Ok(mac);
     }
-    let req = build_arp_request(ns.dev.mac, OUR_IP, ip);
+    let req = build_arp_request(ns.dev.mac, ns.ip, ip);
     ns.dev.tx_frame(&req)?;
     ns.tx_packets += 1;
     let mut last_resend = now_ms();
@@ -875,7 +917,7 @@ pub(crate) fn ping(ip: [u8; 4], timeout_ms: u64) -> Result<u64, &'static str> {
     ns.ping_result = None;
     let icmp = build_icmp_echo(8, id, seq, b"ParsaOS ping");
     let ip_id = ns.next_ip_id();
-    let pkt = build_ipv4(OUR_IP, ip, IP_PROTO_ICMP, &icmp, ip_id);
+    let pkt = build_ipv4(ns.ip, ip, IP_PROTO_ICMP, &icmp, ip_id);
     let frame = build_eth(mac, ns.dev.mac, ETH_IPV4, &pkt);
     ns.dev.tx_frame(&frame)?;
     ns.tx_packets += 1;
@@ -905,13 +947,14 @@ pub(crate) fn resolve(host: &str, timeout_ms: u64) -> Result<[u8; 4], &'static s
     let ns = state();
     let start = now_ms();
     let deadline = start + timeout_ms;
-    let _mac = arp_resolve(ns, DNS_IP, deadline)?;
+    let dns = ns.dns;
+    let _mac = arp_resolve(ns, dns, deadline)?;
     let txid = ns.next_ip_id();
     let lport = 53000 + (txid & 0x0FFF);
     let query = build_dns_query(txid, host)?;
     ns.dns_pending = Some((txid, lport));
     ns.dns_result = None;
-    send_udp(ns, DNS_IP, lport, 53, &query)?;
+    send_udp(ns, dns, lport, 53, &query)?;
     let mut last_resend = now_ms();
     loop {
         while poll_once(ns) {}
@@ -925,11 +968,107 @@ pub(crate) fn resolve(host: &str, timeout_ms: u64) -> Result<[u8; 4], &'static s
             return Err("DNS timeout");
         }
         if now.saturating_sub(last_resend) >= 1000 {
-            let _ = send_udp(ns, DNS_IP, lport, 53, &query);
+            let _ = send_udp(ns, dns, lport, 53, &query);
             last_resend = now;
         }
         core::hint::spin_loop();
     }
+}
+
+fn send_dhcp(ns: &mut NetState, payload: &[u8]) -> Result<(), &'static str> {
+    let seg = build_udp([0, 0, 0, 0], [255, 255, 255, 255], 68, 67, payload);
+    let id = ns.next_ip_id();
+    let pkt = build_ipv4([0, 0, 0, 0], [255, 255, 255, 255], IP_PROTO_UDP, &seg, id);
+    let frame = build_eth(BROADCAST_MAC, ns.dev.mac, ETH_IPV4, &pkt);
+    ns.dev.tx_frame(&frame)?;
+    ns.tx_packets += 1;
+    Ok(())
+}
+
+fn prefix_from_mask(mask: [u8; 4]) -> u8 {
+    let mut bits = 0u8;
+    for b in mask {
+        bits += b.count_ones() as u8;
+    }
+    bits
+}
+
+/// DHCPv4 DORA: discover, offer, request, ack. Updates the stack's
+/// IP/prefix/gateway/DNS configuration on success.
+pub(crate) fn dhcp(timeout_ms: u64) -> Result<LeaseInfo, &'static str> {
+    if !NET_READY.load(Ordering::Relaxed) {
+        return Err("no network device");
+    }
+    let ns = state();
+    let deadline = now_ms() + timeout_ms;
+    let mac = ns.dev.mac;
+    let xid = (now_ms() as u32).wrapping_mul(0x9E37_79B1) ^ 0x5041_5253;
+    let discover = build_dhcp_discover(xid, mac);
+    ns.dhcp_pending = Some(xid);
+    ns.dhcp_result = None;
+    send_dhcp(ns, &discover)?;
+    let mut last = now_ms();
+    let offer = loop {
+        while poll_once(ns) {}
+        if let Some(res) = ns.dhcp_result.take() {
+            break res?;
+        }
+        let now = now_ms();
+        if now >= deadline {
+            ns.dhcp_pending = None;
+            return Err("DHCP discover timeout");
+        }
+        if now.saturating_sub(last) >= 1000 {
+            let _ = send_dhcp(ns, &discover);
+            last = now;
+        }
+        core::hint::spin_loop();
+    };
+    if offer.msg_type != DHCP_OFFER {
+        return Err("DHCP server did not offer an address");
+    }
+    let offered = offer.yiaddr;
+    let server = offer.server.unwrap_or(offer.router.unwrap_or([10, 0, 2, 2]));
+    let request = build_dhcp_request(xid, mac, offered, server);
+    ns.dhcp_pending = Some(xid);
+    ns.dhcp_result = None;
+    send_dhcp(ns, &request)?;
+    last = now_ms();
+    let ack = loop {
+        while poll_once(ns) {}
+        if let Some(res) = ns.dhcp_result.take() {
+            break res?;
+        }
+        let now = now_ms();
+        if now >= deadline {
+            ns.dhcp_pending = None;
+            return Err("DHCP request timeout");
+        }
+        if now.saturating_sub(last) >= 1000 {
+            let _ = send_dhcp(ns, &request);
+            last = now;
+        }
+        core::hint::spin_loop();
+    };
+    if ack.msg_type == DHCP_NAK {
+        return Err("DHCP request rejected (NAK)");
+    }
+    if ack.msg_type != DHCP_ACK {
+        return Err("DHCP server did not acknowledge");
+    }
+    let ip = if ack.yiaddr != [0; 4] { ack.yiaddr } else { offered };
+    ns.ip = ip;
+    ns.prefix = prefix_from_mask(ack.subnet.unwrap_or([255, 255, 255, 0]));
+    ns.gateway = ack.router.unwrap_or(server);
+    ns.dns = ack.dns.unwrap_or(ns.gateway);
+    ns.lease_secs = ack.lease.unwrap_or(0);
+    Ok(LeaseInfo {
+        ip: ns.ip,
+        prefix: ns.prefix,
+        gateway: ns.gateway,
+        dns: ns.dns,
+        lease_secs: ns.lease_secs,
+    })
 }
 
 /// HTTP/1.0 GET over a fresh TCP connection. Returns the parsed URL
@@ -952,7 +1091,7 @@ pub(crate) fn http_get(
     let iss = 0x1000_0000u32
         .wrapping_add((now_ms() as u32).wrapping_mul(64_000))
         .wrapping_add(lport as u32);
-    ns.tcp = Some(TcpConn {
+    ns.tcp.push(TcpConn {
         remote_ip: ip,
         remote_port: url.port,
         local_port: lport,
@@ -962,26 +1101,29 @@ pub(crate) fn http_get(
         rx: Vec::new(),
         peer_fin: false,
     });
-    let syn_seg = build_tcp(OUR_IP, ip, lport, url.port, iss, 0, TCP_SYN, 64240, &[]);
+    let syn_seg = build_tcp(ns.ip, ip, lport, url.port, iss, 0, TCP_SYN, 64240, &[]);
     let ip_id = ns.next_ip_id();
-    let syn_ip = build_ipv4(OUR_IP, ip, IP_PROTO_TCP, &syn_seg, ip_id);
+    let syn_ip = build_ipv4(ns.ip, ip, IP_PROTO_TCP, &syn_seg, ip_id);
     let syn_frame = build_eth(mac, ns.dev.mac, ETH_IPV4, &syn_ip);
     ns.dev.tx_frame(&syn_frame)?;
     ns.tx_packets += 1;
     let mut last_syn = now_ms();
     loop {
         while poll_once(ns) {}
-        let st = ns.tcp.as_ref().unwrap().state;
+        let st = ns.tcp.iter().find(|c| c.local_port == lport).map(|c| c.state);
+        let Some(st) = st else {
+            return Err("TCP connection vanished");
+        };
         if st == TcpState::Established {
             break;
         }
         if st == TcpState::Reset {
-            ns.tcp = None;
+            ns.tcp.retain(|c| c.local_port != lport);
             return Err("TCP connection reset");
         }
         let now = now_ms();
         if now >= deadline {
-            ns.tcp = None;
+            ns.tcp.retain(|c| c.local_port != lport);
             return Err("TCP connect timeout");
         }
         if now.saturating_sub(last_syn) >= 1000 {
@@ -1001,7 +1143,9 @@ pub(crate) fn http_get(
         url.path, host_hdr
     );
     let (seq, ack) = {
-        let c = ns.tcp.as_ref().unwrap();
+        let Some(c) = ns.tcp.iter().find(|c| c.local_port == lport) else {
+            return Err("TCP connection vanished");
+        };
         (c.seq, c.ack)
     };
     send_tcp(
@@ -1014,34 +1158,33 @@ pub(crate) fn http_get(
         TCP_PSH | TCP_ACK,
         req.as_bytes(),
     );
-    {
-        let c = ns.tcp.as_mut().unwrap();
+    if let Some(c) = ns.tcp.iter_mut().find(|c| c.local_port == lport) {
         c.seq = c.seq.wrapping_add(req.len() as u32);
     }
     loop {
         while poll_once(ns) {}
-        let (done, reset) = {
-            let c = ns.tcp.as_ref().unwrap();
-            (
-                c.peer_fin || http_response_complete(&c.rx),
-                c.state == TcpState::Reset,
-            )
+        let Some(c) = ns.tcp.iter().find(|c| c.local_port == lport) else {
+            return Err("TCP connection vanished");
         };
+        let done = c.peer_fin || http_response_complete(&c.rx);
+        let reset = c.state == TcpState::Reset;
         if reset {
-            ns.tcp = None;
+            ns.tcp.retain(|c| c.local_port != lport);
             return Err("TCP connection reset");
         }
         if done {
             break;
         }
         if now_ms() >= deadline {
-            ns.tcp = None;
+            ns.tcp.retain(|c| c.local_port != lport);
             return Err("HTTP response timeout");
         }
         core::hint::spin_loop();
     }
     let (rx, seq, ack, fin_sent) = {
-        let c = ns.tcp.as_ref().unwrap();
+        let Some(c) = ns.tcp.iter().find(|c| c.local_port == lport) else {
+            return Err("TCP connection vanished");
+        };
         (c.rx.clone(), c.seq, c.ack, c.state == TcpState::FinWait)
     };
     if !fin_sent {
@@ -1053,7 +1196,7 @@ pub(crate) fn http_get(
             }
         }
     }
-    ns.tcp = None;
+    ns.tcp.retain(|c| c.local_port != lport);
     let resp = parse_http(&rx)?;
     Ok((url, resp))
 }

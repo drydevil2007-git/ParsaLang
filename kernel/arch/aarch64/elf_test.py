@@ -88,7 +88,7 @@ def main():
     print(log, end="")
 
     checks = [
-        "ramfs: 34 files seeded",
+        "ramfs: 35 files seeded",
         # file detection sees the real ELF
         "[shell] /hello.elf (",
         "[shell]   ELF 64-bit little-endian executable (aarch64)",
